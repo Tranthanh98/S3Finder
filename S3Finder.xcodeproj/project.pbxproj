@@ -1,0 +1,447 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		5F3A00020000000000000001 /* S3FinderCore in Frameworks */ = {isa = PBXBuildFile; productRef = 5F3A00090000000000000001 /* S3FinderCore */; };
+		5F3A00020000000000000002 /* S3FinderCore in Frameworks */ = {isa = PBXBuildFile; productRef = 5F3A00090000000000000002 /* S3FinderCore */; };
+		5F3A00020000000000000003 /* S3FinderFileProvider.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5F3A00010000000000000002 /* S3FinderFileProvider.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		5F3A000A0000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5F3A00000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5F3A00060000000000000002;
+			remoteInfo = S3FinderFileProvider;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		5F3A00050000000000000004 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				5F3A00020000000000000003 /* S3FinderFileProvider.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		5F3A00010000000000000001 /* S3Finder.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = S3Finder.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5F3A00010000000000000002 /* S3FinderFileProvider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = S3FinderFileProvider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5F3A00010000000000000003 /* S3Finder-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "S3Finder-Info.plist"; sourceTree = "<group>"; };
+		5F3A00010000000000000004 /* S3Finder.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = S3Finder.entitlements; sourceTree = "<group>"; };
+		5F3A00010000000000000005 /* S3FinderFileProvider-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "S3FinderFileProvider-Info.plist"; sourceTree = "<group>"; };
+		5F3A00010000000000000006 /* S3FinderFileProvider.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = S3FinderFileProvider.entitlements; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		5F3A00030000000000000001 /* S3Finder */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = S3Finder;
+			sourceTree = "<group>";
+		};
+		5F3A00030000000000000002 /* S3FinderFileProvider */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = S3FinderFileProvider;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		5F3A00050000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5F3A00020000000000000001 /* S3FinderCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F3A00050000000000000006 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5F3A00020000000000000002 /* S3FinderCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		5F3A00040000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				5F3A00030000000000000001 /* S3Finder */,
+				5F3A00030000000000000002 /* S3FinderFileProvider */,
+				5F3A00040000000000000003 /* Config */,
+				5F3A00040000000000000002 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5F3A00040000000000000002 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				5F3A00010000000000000001 /* S3Finder.app */,
+				5F3A00010000000000000002 /* S3FinderFileProvider.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		5F3A00040000000000000003 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				5F3A00010000000000000003 /* S3Finder-Info.plist */,
+				5F3A00010000000000000004 /* S3Finder.entitlements */,
+				5F3A00010000000000000005 /* S3FinderFileProvider-Info.plist */,
+				5F3A00010000000000000006 /* S3FinderFileProvider.entitlements */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5F3A00060000000000000001 /* S3Finder */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5F3A000D0000000000000002 /* Build configuration list for PBXNativeTarget "S3Finder" */;
+			buildPhases = (
+				5F3A00050000000000000001 /* Sources */,
+				5F3A00050000000000000002 /* Frameworks */,
+				5F3A00050000000000000003 /* Resources */,
+				5F3A00050000000000000004 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5F3A000B0000000000000001 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				5F3A00030000000000000001 /* S3Finder */,
+			);
+			name = S3Finder;
+			packageProductDependencies = (
+				5F3A00090000000000000001 /* S3FinderCore */,
+			);
+			productName = S3Finder;
+			productReference = 5F3A00010000000000000001 /* S3Finder.app */;
+			productType = "com.apple.product-type.application";
+		};
+		5F3A00060000000000000002 /* S3FinderFileProvider */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5F3A000D0000000000000003 /* Build configuration list for PBXNativeTarget "S3FinderFileProvider" */;
+			buildPhases = (
+				5F3A00050000000000000005 /* Sources */,
+				5F3A00050000000000000006 /* Frameworks */,
+				5F3A00050000000000000007 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				5F3A00030000000000000002 /* S3FinderFileProvider */,
+			);
+			name = S3FinderFileProvider;
+			packageProductDependencies = (
+				5F3A00090000000000000002 /* S3FinderCore */,
+			);
+			productName = S3FinderFileProvider;
+			productReference = 5F3A00010000000000000002 /* S3FinderFileProvider.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		5F3A00000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					5F3A00060000000000000001 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					5F3A00060000000000000002 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+				};
+			};
+			buildConfigurationList = 5F3A000D0000000000000001 /* Build configuration list for PBXProject "S3Finder" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 5F3A00040000000000000001;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				5F3A00080000000000000001 /* XCLocalSwiftPackageReference "Packages/S3FinderCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 5F3A00040000000000000002 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5F3A00060000000000000001 /* S3Finder */,
+				5F3A00060000000000000002 /* S3FinderFileProvider */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		5F3A00050000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F3A00050000000000000007 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		5F3A00050000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F3A00050000000000000005 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		5F3A000B0000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5F3A00060000000000000002 /* S3FinderFileProvider */;
+			targetProxy = 5F3A000A0000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		5F3A000C0000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = HNJ5KZ2LMD;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		5F3A000C0000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = HNJ5KZ2LMD;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		5F3A000C0000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/S3Finder.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Config/S3Finder-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.thanhtran.s3finder;
+				PRODUCT_NAME = S3Finder;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		5F3A000C0000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/S3Finder.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Config/S3Finder-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.thanhtran.s3finder;
+				PRODUCT_NAME = S3Finder;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		5F3A000C0000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/S3FinderFileProvider.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Config/S3FinderFileProvider-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.thanhtran.s3finder.fileprovider;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		5F3A000C0000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/S3FinderFileProvider.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Config/S3FinderFileProvider-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.thanhtran.s3finder.fileprovider;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5F3A000D0000000000000001 /* Build configuration list for PBXProject "S3Finder" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5F3A000C0000000000000001 /* Debug */,
+				5F3A000C0000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5F3A000D0000000000000002 /* Build configuration list for PBXNativeTarget "S3Finder" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5F3A000C0000000000000003 /* Debug */,
+				5F3A000C0000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5F3A000D0000000000000003 /* Build configuration list for PBXNativeTarget "S3FinderFileProvider" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5F3A000C0000000000000005 /* Debug */,
+				5F3A000C0000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		5F3A00080000000000000001 /* XCLocalSwiftPackageReference "Packages/S3FinderCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/S3FinderCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5F3A00090000000000000001 /* S3FinderCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = S3FinderCore;
+		};
+		5F3A00090000000000000002 /* S3FinderCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = S3FinderCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 5F3A00000000000000000001 /* Project object */;
+}

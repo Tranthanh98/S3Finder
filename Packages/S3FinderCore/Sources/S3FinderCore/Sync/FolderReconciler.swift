@@ -1,0 +1,113 @@
+import Foundation
+
+/// Diffs a remote `ListObjectsV2` snapshot of one folder against SQLite, preserving item UUIDs.
+/// This is what turns S3 (no change feed) into something `enumerateChanges(from:)` can consume.
+public struct FolderReconciler: Sendable {
+    public let store: MetadataStore
+    public let client: S3ClientProtocol
+    /// Minimum seconds between remote listings when `force` is `false`.
+    public let minInterval: TimeInterval
+
+    public init(store: MetadataStore, client: S3ClientProtocol, minInterval: TimeInterval = 5) {
+        self.store = store
+        self.client = client
+        self.minInterval = minInterval
+    }
+
+    private struct ListedFile {
+        let key: String
+        let size: Int64
+        let etag: String?
+        let mtime: Date?
+    }
+
+    /// Lists the folder remotely (all pages), updates SQLite, and returns the resulting active children.
+    @discardableResult
+    public func reconcile(folderID: String, force: Bool = true, now: Date = Date()) async throws -> [ItemRecord] {
+        guard let folder = try store.item(id: folderID), !folder.isDeleted, folder.isFolder else {
+            throw S3Error.notFound("folder \(folderID)")
+        }
+        if !force,
+           let last = try store.lastSyncedAt(folderID: folderID),
+           now.timeIntervalSince(last) < minInterval {
+            return try store.children(of: folderID)
+        }
+
+        let profile = client.profile
+        let fullPrefix = profile.fullS3Key(forRelativeKey: folder.s3Key)
+
+        var files: [ListedFile] = []
+        var folderKeys: [String] = []
+        var token: String?
+        repeat {
+            let page = try await client.listObjectsV2(
+                prefix: fullPrefix,
+                delimiter: "/",
+                continuationToken: token,
+                maxKeys: S3FinderConstants.defaultMaxKeys
+            )
+            for object in page.objects {
+                guard let rel = profile.relativeKey(fromFullS3Key: object.key) else { continue }
+                // Folder's own marker object (or stray nested markers) are not children.
+                if rel == folder.s3Key || rel.hasSuffix("/") { continue }
+                if ExclusionFilter.isExcluded(name: PathMapper.name(ofKey: rel)) { continue }
+                files.append(ListedFile(key: rel, size: object.size, etag: object.etag, mtime: object.lastModified))
+            }
+            for prefix in page.commonPrefixes {
+                guard let rel = profile.relativeKey(fromFullS3Key: prefix), rel != folder.s3Key else { continue }
+                if ExclusionFilter.isExcluded(name: PathMapper.name(ofKey: rel)) { continue }
+                folderKeys.append(rel)
+            }
+            token = page.isTruncated ? page.nextContinuationToken : nil
+        } while token != nil
+
+        return try store.transaction { tx in
+            var seen = Set<String>()
+
+            for file in files {
+                seen.insert(file.key)
+                if var rec = try tx.activeItem(forKey: file.key) {
+                    var dirty = false
+                    if rec.etag != file.etag || rec.size != file.size {
+                        rec.size = file.size
+                        rec.etag = file.etag
+                        rec.contentVersion += 1
+                        dirty = true
+                    }
+                    if rec.mtime != file.mtime { rec.mtime = file.mtime; dirty = true }
+                    if rec.parentID != folderID { rec.parentID = folderID; rec.metadataVersion += 1; dirty = true }
+                    if dirty { try tx.update(rec) }
+                } else {
+                    try tx.insert(ItemRecord(
+                        parentID: folderID,
+                        s3Key: file.key,
+                        isFolder: false,
+                        size: file.size,
+                        etag: file.etag,
+                        mtime: file.mtime
+                    ))
+                }
+            }
+
+            for key in folderKeys {
+                seen.insert(key)
+                if var rec = try tx.activeItem(forKey: key) {
+                    if rec.parentID != folderID {
+                        rec.parentID = folderID
+                        rec.metadataVersion += 1
+                        try tx.update(rec)
+                    }
+                } else {
+                    try tx.insert(ItemRecord(parentID: folderID, s3Key: key, isFolder: true, isImplicitFolder: true))
+                }
+            }
+
+            for child in try tx.activeChildren(of: folderID) where !seen.contains(child.s3Key) {
+                try tx.markDeleted(id: child.itemID)
+            }
+
+            try tx.markSynced(folderID: folderID, at: now)
+            return try tx.activeChildren(of: folderID)
+        }
+    }
+}
