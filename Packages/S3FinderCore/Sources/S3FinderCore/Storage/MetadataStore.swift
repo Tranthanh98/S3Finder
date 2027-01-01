@@ -154,8 +154,8 @@ public final class MetadataStore: @unchecked Sendable {
     }
 
     @discardableResult
-    public func updateMetadata(id: String, mtime: Date?) throws -> ItemRecord {
-        try transaction { try $0.updateMetadata(id: id, mtime: mtime) }
+    public func updateMetadata(id: String, mtime: Date?, storageClass: String? = nil, updateStorageClass: Bool = false) throws -> ItemRecord {
+        try transaction { try $0.updateMetadata(id: id, mtime: mtime, storageClass: storageClass, updateStorageClass: updateStorageClass) }
     }
 
     public func deleteItem(id: String) throws {
@@ -340,17 +340,18 @@ public final class MetadataTransaction {
         guard var rec = try item(id: id), !rec.isDeleted else { throw S3Error.notFound(id) }
         rec.size = size
         rec.etag = etag
-        if let storageClass {
-            rec.storageClass = storageClass
-        }
+        rec.storageClass = S3StorageClass.normalize(storageClass)
         rec.mtime = mtime
         rec.contentVersion += 1
         return try update(rec)
     }
 
-    public func updateMetadata(id: String, mtime: Date?) throws -> ItemRecord {
+    public func updateMetadata(id: String, mtime: Date?, storageClass: String? = nil, updateStorageClass: Bool = false) throws -> ItemRecord {
         guard var rec = try item(id: id), !rec.isDeleted else { throw S3Error.notFound(id) }
         rec.mtime = mtime
+        if updateStorageClass {
+            rec.storageClass = S3StorageClass.normalize(storageClass)
+        }
         rec.metadataVersion += 1
         return try update(rec)
     }

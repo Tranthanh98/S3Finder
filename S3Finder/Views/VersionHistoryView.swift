@@ -225,7 +225,9 @@ struct VersionHistoryView: View {
                 _ = try await client.restoreObjectVersion(key: version.key, versionId: versionId)
                 statusBanner = .info("Restored version \(shortVersionID(versionId)) of “\(displayKey(version.key))” as latest.")
             }
-            await model.forceRefresh(profile)
+            if model.isMounted(profile) {
+                await model.forceRefresh(profile)
+            }
             await loadVersions()
         } catch {
             statusBanner = .error(error.localizedDescription)
@@ -254,7 +256,7 @@ struct VersionHistoryView: View {
         defer { isLoading = false }
         do {
             let client = try model.makeClient(for: profile)
-            try await client.restoreArchivedObject(key: version.key, days: 7, tier: .standard)
+            try await client.restoreArchivedObject(key: version.key, versionId: version.versionId, days: 7, tier: .standard)
             statusBanner = .info("Requested Glacier restore (7 days, Standard tier) for “\(displayKey(version.key))”.")
         } catch {
             statusBanner = .error(error.localizedDescription)
@@ -268,7 +270,9 @@ struct VersionHistoryView: View {
             let client = try model.makeClient(for: profile)
             try await client.deleteObject(key: version.key, versionId: version.versionId)
             statusBanner = .info("Permanently deleted version \(shortVersionID(version.versionId)) of “\(displayKey(version.key))”.")
-            await model.forceRefresh(profile)
+            if model.isMounted(profile) {
+                await model.forceRefresh(profile)
+            }
             await loadVersions()
         } catch {
             statusBanner = .error(error.localizedDescription)
@@ -345,14 +349,13 @@ private struct VersionRow: View {
                         Button("Request Restore", action: onRestoreGlacier)
                             .controlSize(.small)
                             .disabled(isReadOnly)
-                    } else {
-                        Button("Download…", action: onDownload)
+                    }
+                    Button("Download…", action: onDownload)
+                        .controlSize(.small)
+                    if !version.isLatest {
+                        Button("Restore", action: onRestore)
                             .controlSize(.small)
-                        if !version.isLatest {
-                            Button("Restore", action: onRestore)
-                                .controlSize(.small)
-                                .disabled(isReadOnly || version.versionId == nil)
-                        }
+                            .disabled(isReadOnly || version.versionId == nil)
                     }
                 }
 

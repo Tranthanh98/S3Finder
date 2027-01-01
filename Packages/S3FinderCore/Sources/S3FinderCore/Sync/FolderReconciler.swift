@@ -24,13 +24,19 @@ public struct FolderReconciler: Sendable {
 
     /// Lists the folder remotely (all pages), updates SQLite, and returns the resulting active children.
     @discardableResult
-    public func reconcile(folderID: String, force: Bool = true, now: Date = Date()) async throws -> [ItemRecord] {
+    public func reconcile(
+        folderID: String,
+        force: Bool = true,
+        minIntervalOverride: TimeInterval? = nil,
+        now: Date = Date()
+    ) async throws -> [ItemRecord] {
         guard let folder = try store.item(id: folderID), !folder.isDeleted, folder.isFolder else {
             throw S3Error.notFound("folder \(folderID)")
         }
+        let effectiveMinInterval = minIntervalOverride ?? minInterval
         if !force,
            let last = try store.lastSyncedAt(folderID: folderID),
-           now.timeIntervalSince(last) < minInterval {
+           now.timeIntervalSince(last) < effectiveMinInterval {
             return try store.children(of: folderID)
         }
 

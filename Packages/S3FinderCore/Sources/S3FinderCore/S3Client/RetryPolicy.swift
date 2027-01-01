@@ -30,6 +30,10 @@ public struct RetryPolicy: Sendable, Equatable {
         case .networkError:
             return true
         case .httpError(let statusCode, let code, _):
+            // 501 NotImplemented is permanent (e.g. Cloudflare R2 GET ?versions) — never retry.
+            if statusCode == 501 {
+                return false
+            }
             if statusCode == 408 || statusCode == 429 || (500...599).contains(statusCode) {
                 return true
             }

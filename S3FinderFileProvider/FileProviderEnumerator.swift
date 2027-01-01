@@ -29,15 +29,17 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator {
 
                 if let snapshot = cachedSnapshot {
                     // Stale-while-revalidate: serve cached SQLite items immediately so Finder opens instantly,
-                    // then reconcile with S3 in the background and signal workingSet if anything changed.
+                    // then reconcile with S3 in the background (respecting pollIntervalSeconds; skipped in Manual-only mode).
                     observer.didEnumerate(snapshot.children.map { context.item(for: $0) })
                     observer.finishEnumerating(upTo: nil)
 
-                    let anchorBefore = snapshot.anchor
-                    Task.detached(priority: .utility) {
-                        _ = try? await context.reconciler.reconcile(folderID: folderID, force: false)
-                        if let anchorAfter = try? context.store.currentAnchor(), anchorAfter != anchorBefore {
-                            context.signalWorkingSet()
+                    if context.profile.pollIntervalSeconds > 0 {
+                        let anchorBefore = snapshot.anchor
+                        Task.detached(priority: .utility) {
+                            _ = try? await context.reconciler.reconcile(folderID: folderID, force: false)
+                            if let anchorAfter = try? context.store.currentAnchor(), anchorAfter != anchorBefore {
+                                context.signalWorkingSet()
+                            }
                         }
                     }
                     return

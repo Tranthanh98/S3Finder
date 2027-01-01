@@ -305,4 +305,55 @@ final class Phase6CoreTests: XCTestCase {
         XCTAssertEqual(decoded.deleteBehavior, .standard)
         XCTAssertEqual(decoded.encryptionMode, .none)
     }
+
+    func testStorageClassStandardNormalizesToNilAndClearsGlacierOnOverwrite() throws {
+        XCTAssertNil(S3StorageClass.normalize(nil))
+        XCTAssertNil(S3StorageClass.normalize(""))
+        XCTAssertNil(S3StorageClass.normalize("STANDARD"))
+        XCTAssertEqual(S3StorageClass.normalize("glacier"), "GLACIER")
+
+        let entry = S3ObjectEntry(key: "a.txt", size: 10, etag: "e1", lastModified: nil, storageClass: "STANDARD")
+        XCTAssertNil(entry.storageClass)
+
+        let store = try MetadataStore(path: nil)
+        let archived = try store.createItem(
+            parentID: S3FinderConstants.rootContainerIdentifier,
+            name: "archive.zip",
+            isFolder: false,
+            size: 100,
+            etag: "e1",
+            storageClass: "GLACIER"
+        )
+        XCTAssertTrue(archived.isArchived)
+
+        // Overwriting with a STANDARD upload (`storageClass == nil`) must clear the GLACIER flag.
+        let overwritten = try store.updateContent(id: archived.itemID, size: 120, etag: "e2", storageClass: nil, mtime: nil)
+        XCTAssertFalse(overwritten.isArchived)
+        XCTAssertNil(overwritten.storageClass)
+    }
+
+    func testRetryPolicyDoesNotRetry501AndRestoreArchivedSendsVersionId() async throws {
+        XCTAssertFalse(RetryPolicy.isRetryable(S3Error.httpError(statusCode: 501, code: "NotImplemented", message: "unsupported")))
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubURLProtocol.self]
+        let profile = S3Profile(
+            displayName: "AWS",
+            provider: .awsS3,
+            endpointURL: URL(string: "https://s3.us-east-1.amazonaws.com")!,
+            bucket: "archive"
+        )
+        let client = S3Client(
+            profile: profile,
+            credentials: S3Credentials(accessKeyId: "AK", secretAccessKey: "SK"),
+            session: URLSession(configuration: config),
+            retryPolicy: .none
+        )
+
+        StubURLProtocol.handler = { _ in (202, [:], Data()) }
+        try await client.restoreArchivedObject(key: "old.zip", versionId: "ver-42", days: 7, tier: .standard)
+        let query = try XCTUnwrap(StubURLProtocol.requests.first?.url?.query)
+        XCTAssertTrue(query.contains("restore"))
+        XCTAssertTrue(query.contains("versionId=ver-42"))
+    }
 }

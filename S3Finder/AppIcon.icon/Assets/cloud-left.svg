@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="cloudBucketCutGrad" x1="0.3" y1="0" x2="0.7" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E0F0FF"/>
+    </linearGradient>
+  </defs>
+  <!-- Plush cloud wrapping over and behind the tapered S3 bucket, with a tight ~18px curved + tapered cutout
+       hugging the bucket's top ellipse (cx=656, cy=458, rx=176) and tapered left wall (480,498 -> 534,740) -->
+  <path d="M306 710
+           L474 710
+           C492 710 502 697 498 679
+           L458 498
+           C444 434 528 380 656 380
+           C696 380 732 385 762 392
+           C776 396 787 385 782 371
+           C752 302 682 254 598 254
+           C566 254 538 261 512 273
+           C474 242 422 228 368 238
+           C288 254 232 322 226 404
+           C164 428 128 490 128 560
+           C128 644 208 710 306 710
+           Z"
+        fill="url(#cloudBucketCutGrad)"/>
+</svg>

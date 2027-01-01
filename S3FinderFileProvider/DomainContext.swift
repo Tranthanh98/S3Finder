@@ -27,7 +27,11 @@ final class DomainContext: @unchecked Sendable {
         self.profile = profile
         self.store = try MetadataStore(url: paths.databaseURL(forDomainID: domain.identifier.rawValue))
         self.client = S3Client(profile: profile, credentials: credentials)
-        self.reconciler = FolderReconciler(store: store, client: client)
+        // Respect the bucket's configured poll interval for background revalidation on Finder reopen.
+        let reopenMinInterval: TimeInterval = profile.pollIntervalSeconds > 0
+            ? TimeInterval(max(15, profile.pollIntervalSeconds))
+            : 300
+        self.reconciler = FolderReconciler(store: store, client: client, minInterval: reopenMinInterval)
         let activityStore = try? ActivityStore(url: paths.activityDatabaseURL)
         self.activity = ActivityRecorder(store: activityStore, profile: profile)
         let thumbCache = ThumbnailCache(directoryURL: paths.thumbnailCacheDirectoryURL(forDomainID: domain.identifier.rawValue))
@@ -72,7 +76,9 @@ final class DomainContext: @unchecked Sendable {
                 continue
             }
             do {
-                _ = try await reconciler.reconcile(folderID: id, force: false)
+                // Working-set refresh (Force Refresh / periodic poll / version restore) uses a short 2s dedupe
+                // so explicit refreshes take effect immediately without double-listing right after FolderEnumerator.
+                _ = try await reconciler.reconcile(folderID: id, force: false, minIntervalOverride: 2)
             } catch S3Error.notFound {
                 continue
             } catch {
@@ -121,13 +127,23 @@ final class DomainContext: @unchecked Sendable {
             try await client.downloadObject(key: key, to: destination, progress: progress)
         }
         var updated = record
-        if meta.etag != record.etag || meta.size != record.size || meta.storageClass != record.storageClass {
+        let normalizedMetaClass = S3StorageClass.normalize(meta.storageClass)
+        let normalizedRecordClass = S3StorageClass.normalize(record.storageClass)
+        if meta.etag != record.etag || meta.size != record.size {
             updated = try store.updateContent(
                 id: id,
                 size: meta.size,
                 etag: meta.etag,
-                storageClass: meta.storageClass,
+                storageClass: normalizedMetaClass,
                 mtime: meta.lastModified ?? record.mtime
+            )
+        } else if normalizedMetaClass != normalizedRecordClass {
+            // Update storageClass without bumping contentVersion so fileproviderd keeps the cached file.
+            updated = try store.updateMetadata(
+                id: id,
+                mtime: record.mtime,
+                storageClass: normalizedMetaClass,
+                updateStorageClass: true
             )
         }
         return (destination, updated)
@@ -250,12 +266,23 @@ final class DomainContext: @unchecked Sendable {
                 throw S3Error.notFound("parent \(targetParentID)")
             }
             let newKey = PathMapper.childKey(parentKey: parent.s3Key, name: targetName, isFolder: false)
-            if let clash = try store.activeItem(forKey: newKey), clash.itemID != id, !mayOverwrite {
+            if let clash = try store.activeItem(forKey: newKey), clash.itemID != id, !(mayOverwrite && !clash.isFolder) {
                 throw NSFileProviderError(.filenameCollision)
             }
             let oldFull = fullKey(current.s3Key)
             let newFull = fullKey(newKey)
+            let expectedETag = S3ObjectEntry.cleanETag(baseETag ?? current.etag)
             let fileSize = (try? FileManager.default.attributesOfItem(atPath: contents.path)[.size] as? NSNumber)?.int64Value ?? 0
+
+            // Conflict check on the source key before deleting it: if another machine updated `oldFull`,
+            // preserve `oldFull` instead of deleting their newer version.
+            var sourceModifiedRemotely = false
+            if profile.conflictPolicy == .keepBoth, let expectedETag, oldFull != newFull {
+                if let remoteOld = try? await client.headObject(key: oldFull),
+                   let remoteETag = remoteOld.etag, remoteETag != expectedETag {
+                    sourceModifiedRemotely = true
+                }
+            }
 
             let meta = try await activity.track(
                 kind: .upload,
@@ -266,8 +293,15 @@ final class DomainContext: @unchecked Sendable {
             ) {
                 try await client.uploadObject(key: newFull, from: contents, contentType: contentType, progress: progress)
             }
-            if oldFull != newFull {
+            if oldFull != newFull && !sourceModifiedRemotely {
                 try? await client.deleteObject(key: oldFull)
+            } else if sourceModifiedRemotely {
+                activity.recordCompleted(
+                    kind: .conflict,
+                    itemName: current.name,
+                    s3Key: oldFull,
+                    detail: "Remote file changed before rename+save — preserved original “\(current.name)” on S3"
+                )
             }
             current = try store.moveItem(id: id, newParentID: targetParentID, newName: targetName, overwriteExisting: mayOverwrite)
             current = try store.updateContent(
@@ -285,7 +319,8 @@ final class DomainContext: @unchecked Sendable {
                 throw S3Error.notFound("parent \(targetParentID)")
             }
             let newKey = PathMapper.childKey(parentKey: parent.s3Key, name: targetName, isFolder: current.isFolder)
-            if let clash = try store.activeItem(forKey: newKey), clash.itemID != id, !mayOverwrite {
+            if let clash = try store.activeItem(forKey: newKey), clash.itemID != id,
+               !(mayOverwrite && !current.isFolder && !clash.isFolder) {
                 throw NSFileProviderError(.filenameCollision)
             }
             try await activity.track(
@@ -304,6 +339,7 @@ final class DomainContext: @unchecked Sendable {
             let full = fullKey(current.s3Key)
             let expectedETag = S3ObjectEntry.cleanETag(baseETag ?? current.etag)
             let fileSize = (try? FileManager.default.attributesOfItem(atPath: contents.path)[.size] as? NSNumber)?.int64Value ?? 0
+            var remoteExists = true
 
             // Layer 1: Pre-flight HeadObject conflict check (universal across B2, R2, AWS S3, MinIO & multipart).
             if profile.conflictPolicy == .keepBoth, let expectedETag {
@@ -320,12 +356,13 @@ final class DomainContext: @unchecked Sendable {
                         )
                     }
                 } catch S3Error.notFound {
-                    // Remote object was deleted while edited locally; upload local edits safely to preserve work.
+                    // Remote object was deleted while edited locally; upload without If-Match to preserve work.
+                    remoteExists = false
                 }
             }
 
             // Layer 2: Conditional If-Match on single-part PUT (AWS S3 / R2 / MinIO) catches mid-flight races.
-            let conditionalETag = (profile.conflictPolicy == .keepBoth) ? expectedETag : nil
+            let conditionalETag = (profile.conflictPolicy == .keepBoth && remoteExists) ? expectedETag : nil
             do {
                 let meta = try await activity.track(
                     kind: .upload,
@@ -483,24 +520,18 @@ final class DomainContext: @unchecked Sendable {
                 }
                 if hasRealChildren && !recursive { throw NSFileProviderError(.directoryNotEmpty) }
 
-                if profile.deleteBehavior == .permanentDeleteAllVersions {
-                    let versions = try await client.listAllVersions(under: full)
-                    if !versions.isEmpty {
-                        try await deleteVersionTargets(versions.map { S3VersionDeleteTarget(key: $0.key, versionId: $0.versionId) })
-                    } else {
-                        try await deleteKeys(entries.map(\.key))
-                    }
+                if profile.deleteBehavior == .permanentDeleteAllVersions,
+                   let versions = try await listVersionsOrFallback(under: full, exactKey: nil),
+                   !versions.isEmpty {
+                    try await deleteVersionTargets(versions.map { S3VersionDeleteTarget(key: $0.key, versionId: $0.versionId) })
                 } else {
                     try await deleteKeys(entries.map(\.key))
                 }
             } else {
-                if profile.deleteBehavior == .permanentDeleteAllVersions {
-                    let versions = try await client.listAllVersions(under: full, exactKey: full)
-                    if !versions.isEmpty {
-                        try await deleteVersionTargets(versions.map { S3VersionDeleteTarget(key: $0.key, versionId: $0.versionId) })
-                    } else {
-                        try await client.deleteObject(key: full)
-                    }
+                if profile.deleteBehavior == .permanentDeleteAllVersions,
+                   let versions = try await listVersionsOrFallback(under: full, exactKey: full),
+                   !versions.isEmpty {
+                    try await deleteVersionTargets(versions.map { S3VersionDeleteTarget(key: $0.key, versionId: $0.versionId) })
                 } else {
                     try await client.deleteObject(key: full)
                 }
@@ -513,6 +544,16 @@ final class DomainContext: @unchecked Sendable {
            !parent.isRoot, !parent.isDeleted, parent.isImplicitFolder,
            try store.children(of: parent.itemID).isEmpty {
             try? await client.createFolderMarker(key: fullKey(parent.s3Key))
+        }
+    }
+
+    /// Lists versions for permanent delete, falling back to `nil` (standard delete) on providers
+    /// that do not implement `ListObjectVersions` (e.g. Cloudflare R2 HTTP 501) or keys lacking `ListBucketVersions`.
+    private func listVersionsOrFallback(under prefix: String, exactKey: String?) async throws -> [S3ObjectVersion]? {
+        do {
+            return try await client.listAllVersions(under: prefix, exactKey: exactKey)
+        } catch S3Error.httpError(statusCode: 501, _, _), S3Error.accessDenied {
+            return nil
         }
     }
 

@@ -2,11 +2,20 @@ import Foundation
 
 /// S3 object storage class helper. Distinguishes immediately readable classes from Glacier / Archive classes.
 public enum S3StorageClass {
-    public static func isArchived(_ raw: String?) -> Bool {
-        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
-              !normalized.isEmpty else {
-            return false
+    /// Normalizes raw S3 storage class strings so `"STANDARD"` and `nil`/empty are treated identically.
+    /// S3 `ListObjectsV2` emits `<StorageClass>STANDARD</StorageClass>` while `GET`/`PUT`/`HEAD` omit
+    /// `x-amz-storage-class` for `STANDARD` objects.
+    public static func normalize(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
         }
+        let upper = trimmed.uppercased()
+        return upper == "STANDARD" ? nil : upper
+    }
+
+    public static func isArchived(_ raw: String?) -> Bool {
+        guard let normalized = normalize(raw) else { return false }
         switch normalized {
         case "GLACIER", "DEEP_ARCHIVE", "ARCHIVE", "COLD_ARCHIVE":
             return true
@@ -93,8 +102,7 @@ public struct S3ObjectEntry: Hashable, Sendable {
         self.size = size
         self.etag = Self.cleanETag(etag)
         self.lastModified = lastModified
-        let trimmedClass = storageClass?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.storageClass = (trimmedClass?.isEmpty == true) ? nil : trimmedClass
+        self.storageClass = S3StorageClass.normalize(storageClass)
     }
 
     public static func cleanETag(_ raw: String?) -> String? {
@@ -145,8 +153,7 @@ public struct S3ObjectMetadata: Hashable, Sendable {
         self.etag = S3ObjectEntry.cleanETag(etag)
         self.lastModified = lastModified
         self.contentType = contentType
-        let trimmedClass = storageClass?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.storageClass = (trimmedClass?.isEmpty == true) ? nil : trimmedClass
+        self.storageClass = S3StorageClass.normalize(storageClass)
         self.restoreStatus = restoreStatus
         let trimmedVer = versionId?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.versionId = (trimmedVer?.isEmpty == true) ? nil : trimmedVer
@@ -188,8 +195,7 @@ public struct S3ObjectVersion: Identifiable, Hashable, Sendable {
         self.size = max(0, size)
         self.etag = S3ObjectEntry.cleanETag(etag)
         self.lastModified = lastModified
-        let trimmedClass = storageClass?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.storageClass = (trimmedClass?.isEmpty == true) ? nil : trimmedClass
+        self.storageClass = S3StorageClass.normalize(storageClass)
     }
 }
 

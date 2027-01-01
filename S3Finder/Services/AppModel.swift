@@ -176,7 +176,10 @@ final class AppModel {
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return
         }
-        let query = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let query = Dictionary(
+            (components.queryItems ?? []).map { ($0.name, $0.value ?? "") },
+            uniquingKeysWith: { first, _ in first }
+        )
         guard let domainID = query["domain"], !domainID.isEmpty else { return }
         let fullKey = query["key"] ?? ""
 

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bucketDemoGrad" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#BCE6FF"/>
+      <stop offset="100%" stop-color="#54AEFF"/>
+    </linearGradient>
+  </defs>
+  <!-- Sculptural tapered S3 Bucket (matching the user's reference silhouette) tucked into the cloud cutout -->
+  <!-- Top elliptical lid -->
+  <ellipse cx="656" cy="456" rx="176" ry="56" fill="url(#bucketDemoGrad)"/>
+  <!-- Tapered bucket body with crisp curved rim gap & curved bottom -->
+  <path d="M482 508
+           C492 544 568 572 656 572
+           C744 572 820 544 830 508
+           L778 738
+           C772 766 719 788 656 788
+           C593 788 540 766 534 738
+           Z"
+        fill="url(#bucketDemoGrad)"/>
+</svg>

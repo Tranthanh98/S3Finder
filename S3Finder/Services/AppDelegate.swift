@@ -6,10 +6,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static let hideDockDefaultsKey = "S3Finder.hideDockWhenClosed"
 
     /// Registered by SwiftUI scenes so Dock/Spotlight reopens can restore the single `"main"` window.
-    var openMainWindowHandler: (() -> Void)?
-    /// Registered by `S3FinderApp` so `s3finder://` URLs work even when the main window is closed.
-    var openURLHandler: ((URL) -> Void)?
+    var openMainWindowHandler: (() -> Void)? {
+        didSet { flushPendingURLIfReady() }
+    }
+    /// Registered by `S3FinderApp` so `s3finder://` URLs work even when the main window is closed or on cold launch.
+    var openURLHandler: ((URL) -> Void)? {
+        didSet { flushPendingURLIfReady() }
+    }
 
+    private var pendingURL: URL?
     private nonisolated(unsafe) var windowCloseObserver: NSObjectProtocol?
     private nonisolated(unsafe) var windowBecomeKeyObserver: NSObjectProtocol?
 
@@ -22,8 +27,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if NSApp.activationPolicy() != .regular {
             NSApp.setActivationPolicy(.regular)
         }
+        if let openURLHandler {
+            openMainWindowHandler?()
+            openURLHandler(url)
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            pendingURL = url
+        }
+    }
+
+    private func flushPendingURLIfReady() {
+        guard let url = pendingURL, let openURLHandler else { return }
+        pendingURL = nil
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         openMainWindowHandler?()
-        openURLHandler?(url)
+        openURLHandler(url)
         NSApp.activate(ignoringOtherApps: true)
     }
 

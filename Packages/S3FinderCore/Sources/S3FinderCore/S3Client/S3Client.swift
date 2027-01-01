@@ -517,15 +517,25 @@ public final class S3Client: S3ClientProtocol, Sendable {
         }
     }
 
-    /// Initiates a temporary restore for an archived (Glacier / Deep Archive) object.
-    public func restoreArchivedObject(key: String, days: Int = 7, tier: S3RestoreTier = .standard) async throws {
+    /// Initiates a temporary restore for an archived (Glacier / Deep Archive) object or specific version.
+    public func restoreArchivedObject(
+        key: String,
+        versionId: String? = nil,
+        days: Int = 7,
+        tier: S3RestoreTier = .standard
+    ) async throws {
         let body = S3XMLParser.buildRestoreObjectXML(days: days, tier: tier)
         let md5 = SigV4Signer.contentMD5Base64(body)
+        var query: [(String, String)] = [("restore", "")]
+        if let versionId, !versionId.isEmpty {
+            query.append(("versionId", versionId))
+        }
+        let finalQuery = query
         try await retryPolicy.execute {
             var request = try self.buildSignedRequest(
                 method: "POST",
                 key: key,
-                queryItems: [("restore", "")],
+                queryItems: finalQuery,
                 headers: [
                     "Content-Type": "application/xml",
                     "Content-MD5": md5,
