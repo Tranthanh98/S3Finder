@@ -19,6 +19,7 @@ public struct FolderReconciler: Sendable {
         let size: Int64
         let etag: String?
         let mtime: Date?
+        let storageClass: String?
     }
 
     /// Lists the folder remotely (all pages), updates SQLite, and returns the resulting active children.
@@ -55,7 +56,7 @@ public struct FolderReconciler: Sendable {
                 // Folder's own marker object (or stray nested markers) are not children.
                 if rel == folder.s3Key || rel.hasSuffix("/") { continue }
                 if ExclusionFilter.isExcluded(name: PathMapper.name(ofKey: rel)) { continue }
-                files.append(ListedFile(key: rel, size: object.size, etag: object.etag, mtime: object.lastModified))
+                files.append(ListedFile(key: rel, size: object.size, etag: object.etag, mtime: object.lastModified, storageClass: object.storageClass))
             }
             for prefix in page.commonPrefixes {
                 guard let rel = profile.relativeKey(fromFullS3Key: prefix), rel != folder.s3Key else { continue }
@@ -87,6 +88,10 @@ public struct FolderReconciler: Sendable {
                         rec.contentVersion += 1
                         dirty = true
                     }
+                    if rec.storageClass != file.storageClass {
+                        rec.storageClass = file.storageClass
+                        dirty = true
+                    }
                     if rec.mtime != file.mtime { rec.mtime = file.mtime; dirty = true }
                     if rec.parentID != folderID { rec.parentID = folderID; rec.metadataVersion += 1; dirty = true }
                     if dirty { try tx.update(rec) }
@@ -97,6 +102,7 @@ public struct FolderReconciler: Sendable {
                         isFolder: false,
                         size: file.size,
                         etag: file.etag,
+                        storageClass: file.storageClass,
                         mtime: file.mtime
                     ))
                 }

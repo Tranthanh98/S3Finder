@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bucketGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#1A73F5"/>
+      <stop offset="100%" stop-color="#0B43B5"/>
+    </linearGradient>
+  </defs>
+  <!-- Sculpted S3 storage cylinder / bucket nestled cleanly inside the cloud -->
+  <ellipse cx="514" cy="542" rx="74" ry="22" fill="url(#bucketGrad)"/>
+  <path d="M440 564
+           L440 598
+           C440 612 473 622 514 622
+           C555 622 588 612 588 598
+           L588 564
+           C573 576 545 582 514 582
+           C483 582 455 576 440 564 Z"
+        fill="url(#bucketGrad)" opacity="0.95"/>
+  <path d="M440 620
+           L440 654
+           C440 668 473 678 514 678
+           C555 678 588 668 588 654
+           L588 620
+           C573 632 545 638 514 638
+           C483 638 455 632 440 620 Z"
+        fill="url(#bucketGrad)" opacity="0.88"/>
+</svg>

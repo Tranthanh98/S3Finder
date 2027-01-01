@@ -26,6 +26,63 @@ public enum S3PresignExpiry: Int, CaseIterable, Identifiable, Codable, Hashable,
     }
 }
 
+public enum S3ConflictPolicy: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case keepBoth
+    case overwriteRemote
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .keepBoth: "Keep both (save conflicted copy)"
+        case .overwriteRemote: "Overwrite remote (last write wins)"
+        }
+    }
+}
+
+public enum S3DeleteBehavior: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case standard
+    case permanentDeleteAllVersions
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .standard: "Standard (create delete marker if versioned)"
+        case .permanentDeleteAllVersions: "Permanent delete (purge all versions)"
+        }
+    }
+}
+
+public enum S3EncryptionMode: Codable, Hashable, Sendable {
+    case none
+    case sseS3
+    case sseKMS(keyID: String?)
+
+    public var sseHeaders: [String: String] {
+        switch self {
+        case .none:
+            return [:]
+        case .sseS3:
+            return ["x-amz-server-side-encryption": "AES256"]
+        case .sseKMS(let keyID):
+            var headers = ["x-amz-server-side-encryption": "aws:kms"]
+            if let keyID = keyID?.trimmingCharacters(in: .whitespacesAndNewlines), !keyID.isEmpty {
+                headers["x-amz-server-side-encryption-aws-kms-key-id"] = keyID
+            }
+            return headers
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .none: "Bucket default (None)"
+        case .sseS3: "SSE-S3 (AES-256)"
+        case .sseKMS: "SSE-KMS"
+        }
+    }
+}
+
 public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var displayName: String
@@ -43,6 +100,12 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
     public var publicBaseURL: URL?
     /// Whether Finder may fetch images/PDFs on demand to render thumbnails (≤ 25 MiB).
     public var generateThumbnails: Bool
+    /// Conflict handling policy when a remote object changed before a local modification is uploaded.
+    public var conflictPolicy: S3ConflictPolicy
+    /// Whether deleting removes only the current marker or purges all versions (especially useful on Backblaze B2).
+    public var deleteBehavior: S3DeleteBehavior
+    /// Optional Server-Side Encryption header sent on uploads and copies.
+    public var encryptionMode: S3EncryptionMode
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -60,6 +123,9 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
         pollIntervalSeconds: Int = S3FinderConstants.defaultPollIntervalSeconds,
         publicBaseURL: URL? = nil,
         generateThumbnails: Bool = true,
+        conflictPolicy: S3ConflictPolicy = .keepBoth,
+        deleteBehavior: S3DeleteBehavior = .standard,
+        encryptionMode: S3EncryptionMode = .none,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -76,6 +142,9 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
         self.pollIntervalSeconds = max(0, pollIntervalSeconds)
         self.publicBaseURL = publicBaseURL.flatMap { Self.normalizePublicBaseURL($0.absoluteString) }
         self.generateThumbnails = generateThumbnails
+        self.conflictPolicy = conflictPolicy
+        self.deleteBehavior = deleteBehavior
+        self.encryptionMode = encryptionMode
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -83,7 +152,8 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, displayName, provider, endpointURL, region, bucket, rootPrefix
         case addressingStyle, isReadOnly, isEnabled, pollIntervalSeconds
-        case publicBaseURL, generateThumbnails, createdAt, updatedAt
+        case publicBaseURL, generateThumbnails, conflictPolicy, deleteBehavior, encryptionMode
+        case createdAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -102,6 +172,9 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
             ?? S3FinderConstants.defaultPollIntervalSeconds)
         publicBaseURL = try c.decodeIfPresent(URL.self, forKey: .publicBaseURL)
         generateThumbnails = try c.decodeIfPresent(Bool.self, forKey: .generateThumbnails) ?? true
+        conflictPolicy = try c.decodeIfPresent(S3ConflictPolicy.self, forKey: .conflictPolicy) ?? .keepBoth
+        deleteBehavior = try c.decodeIfPresent(S3DeleteBehavior.self, forKey: .deleteBehavior) ?? .standard
+        encryptionMode = try c.decodeIfPresent(S3EncryptionMode.self, forKey: .encryptionMode) ?? .none
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
     }

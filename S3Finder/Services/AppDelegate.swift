@@ -7,12 +7,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Registered by SwiftUI scenes so Dock/Spotlight reopens can restore the single `"main"` window.
     var openMainWindowHandler: (() -> Void)?
+    /// Registered by `S3FinderApp` so `s3finder://` URLs work even when the main window is closed.
+    var openURLHandler: ((URL) -> Void)?
 
     private nonisolated(unsafe) var windowCloseObserver: NSObjectProtocol?
     private nonisolated(unsafe) var windowBecomeKeyObserver: NSObjectProtocol?
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first else { return }
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        openMainWindowHandler?()
+        openURLHandler?(url)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

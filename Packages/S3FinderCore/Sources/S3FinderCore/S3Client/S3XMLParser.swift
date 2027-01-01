@@ -59,12 +59,47 @@ public enum S3XMLParser {
         return etag
     }
 
+    public static func parseBucketVersioning(_ data: Data) throws -> S3BucketVersioningStatus {
+        guard !data.isEmpty else { return .disabled }
+        let delegate = BucketVersioningDelegate()
+        try parse(data: data, delegate: delegate)
+        return delegate.status
+    }
+
+    public static func parseListObjectVersions(_ data: Data) throws -> S3VersionListResult {
+        let delegate = ListObjectVersionsDelegate()
+        try parse(data: data, delegate: delegate)
+        return S3VersionListResult(
+            versions: delegate.versions,
+            isTruncated: delegate.isTruncated,
+            nextKeyMarker: delegate.nextKeyMarker,
+            nextVersionIdMarker: delegate.nextVersionIdMarker
+        )
+    }
+
     public static func buildDeleteObjectsXML(keys: [String]) -> Data {
+        buildDeleteObjectVersionsXML(targets: keys.map { S3VersionDeleteTarget(key: $0, versionId: nil) })
+    }
+
+    public static func buildDeleteObjectVersionsXML(targets: [S3VersionDeleteTarget]) -> Data {
         var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Delete xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Quiet>true</Quiet>"
-        for key in keys {
-            xml += "<Object><Key>\(xmlEscape(key))</Key></Object>"
+        for target in targets {
+            xml += "<Object><Key>\(xmlEscape(target.key))</Key>"
+            if let versionId = target.versionId, !versionId.isEmpty {
+                xml += "<VersionId>\(xmlEscape(versionId))</VersionId>"
+            }
+            xml += "</Object>"
         }
         xml += "</Delete>"
+        return Data(xml.utf8)
+    }
+
+    public static func buildRestoreObjectXML(days: Int, tier: S3RestoreTier) -> Data {
+        let safeDays = max(1, days)
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <RestoreRequest xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Days>\(safeDays)</Days><GlacierJobParameters><Tier>\(xmlEscape(tier.rawValue))</Tier></GlacierJobParameters></RestoreRequest>
+        """
         return Data(xml.utf8)
     }
 
@@ -139,6 +174,7 @@ private final class ListObjectsV2Delegate: NSObject, XMLParserDelegate {
     private var itemSize: Int64 = 0
     private var itemETag: String?
     private var itemLastModified: Date?
+    private var itemStorageClass: String?
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         stack.append(elementName)
@@ -148,6 +184,7 @@ private final class ListObjectsV2Delegate: NSObject, XMLParserDelegate {
             itemSize = 0
             itemETag = nil
             itemLastModified = nil
+            itemStorageClass = nil
         }
     }
 
@@ -172,9 +209,17 @@ private final class ListObjectsV2Delegate: NSObject, XMLParserDelegate {
             itemETag = currentText
         case ("Contents", "LastModified"):
             itemLastModified = S3XMLParser.parseISO8601Date(currentText)
+        case ("Contents", "StorageClass"):
+            itemStorageClass = currentText
         case (_, "Contents"):
             if let key = itemKey {
-                objects.append(S3ObjectEntry(key: key, size: itemSize, etag: itemETag, lastModified: itemLastModified))
+                objects.append(S3ObjectEntry(
+                    key: key,
+                    size: itemSize,
+                    etag: itemETag,
+                    lastModified: itemLastModified,
+                    storageClass: itemStorageClass
+                ))
             }
         case ("CommonPrefixes", "Prefix"):
             if !currentText.isEmpty {
@@ -286,6 +331,128 @@ private final class CopyETagDelegate: NSObject, XMLParserDelegate {
         if elementName == "ETag" {
             etag = S3ObjectEntry.cleanETag(currentText)
         }
+        currentText = ""
+    }
+}
+
+private final class BucketVersioningDelegate: NSObject, XMLParserDelegate {
+    var status: S3BucketVersioningStatus = .disabled
+    private var currentText = ""
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        currentText = ""
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        currentText += string
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        if elementName == "Status" {
+            let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch trimmed.lowercased() {
+            case "enabled": status = .enabled
+            case "suspended": status = .suspended
+            case "": status = .disabled
+            default: status = .unknown
+            }
+        }
+        currentText = ""
+    }
+}
+
+private final class ListObjectVersionsDelegate: NSObject, XMLParserDelegate {
+    var versions: [S3ObjectVersion] = []
+    var isTruncated = false
+    var nextKeyMarker: String?
+    var nextVersionIdMarker: String?
+
+    private var stack: [String] = []
+    private var currentText = ""
+
+    private var itemKey: String?
+    private var itemVersionId: String?
+    private var itemIsLatest = false
+    private var itemSize: Int64 = 0
+    private var itemETag: String?
+    private var itemLastModified: Date?
+    private var itemStorageClass: String?
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        stack.append(elementName)
+        currentText = ""
+        if elementName == "Version" || elementName == "DeleteMarker" {
+            itemKey = nil
+            itemVersionId = nil
+            itemIsLatest = false
+            itemSize = 0
+            itemETag = nil
+            itemLastModified = nil
+            itemStorageClass = nil
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        currentText += string
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        let parent = stack.count >= 2 ? stack[stack.count - 2] : nil
+
+        switch (parent, elementName) {
+        case ("ListVersionsResult", "IsTruncated"):
+            isTruncated = currentText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true"
+        case ("ListVersionsResult", "NextKeyMarker"):
+            let val = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+            nextKeyMarker = val.isEmpty ? nil : val
+        case ("ListVersionsResult", "NextVersionIdMarker"):
+            let val = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+            nextVersionIdMarker = val.isEmpty ? nil : val
+        case ("Version", "Key"), ("DeleteMarker", "Key"):
+            itemKey = currentText
+        case ("Version", "VersionId"), ("DeleteMarker", "VersionId"):
+            itemVersionId = currentText
+        case ("Version", "IsLatest"), ("DeleteMarker", "IsLatest"):
+            itemIsLatest = currentText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true"
+        case ("Version", "Size"):
+            itemSize = Int64(currentText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        case ("Version", "ETag"):
+            itemETag = currentText
+        case ("Version", "LastModified"), ("DeleteMarker", "LastModified"):
+            itemLastModified = S3XMLParser.parseISO8601Date(currentText)
+        case ("Version", "StorageClass"):
+            itemStorageClass = currentText
+        case (_, "Version"):
+            if let key = itemKey {
+                versions.append(S3ObjectVersion(
+                    key: key,
+                    versionId: itemVersionId,
+                    isLatest: itemIsLatest,
+                    isDeleteMarker: false,
+                    size: itemSize,
+                    etag: itemETag,
+                    lastModified: itemLastModified,
+                    storageClass: itemStorageClass
+                ))
+            }
+        case (_, "DeleteMarker"):
+            if let key = itemKey {
+                versions.append(S3ObjectVersion(
+                    key: key,
+                    versionId: itemVersionId,
+                    isLatest: itemIsLatest,
+                    isDeleteMarker: true,
+                    size: 0,
+                    etag: nil,
+                    lastModified: itemLastModified,
+                    storageClass: nil
+                ))
+            }
+        default:
+            break
+        }
+
+        _ = stack.popLast()
         currentText = ""
     }
 }

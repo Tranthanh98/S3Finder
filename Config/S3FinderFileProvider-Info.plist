@@ -58,6 +58,14 @@
 				<key>NSExtensionFileProviderActionName</key>
 				<string>Copy Public URL</string>
 			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileproviderItems, $item, $item.userInfo.isFile == YES).@count == 1 AND fileproviderItems.@count == 1</string>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>com.thanhtran.s3finder.action.viewVersions</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>View Version History…</string>
+			</dict>
 		</array>
 		<key>NSExtensionFileProviderDocumentGroup</key>
 		<string>$(TeamIdentifierPrefix)com.thanhtran.s3finder.shared</string>

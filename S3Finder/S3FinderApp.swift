@@ -32,6 +32,7 @@ struct S3FinderApp: App {
                 }
         } label: {
             MenuBarLabel(symbolName: menuBarSymbolName)
+                .environment(model)
         }
         .menuBarExtraStyle(.window)
 
@@ -54,6 +55,7 @@ struct S3FinderApp: App {
 }
 
 private struct MenuBarLabel: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     let symbolName: String
 
@@ -63,6 +65,7 @@ private struct MenuBarLabel: View {
             .onAppear {
                 if let delegate = NSApp.delegate as? AppDelegate {
                     delegate.openMainWindowHandler = { openWindow(id: "main") }
+                    delegate.openURLHandler = { url in model.handleIncomingURL(url) }
                 }
             }
     }

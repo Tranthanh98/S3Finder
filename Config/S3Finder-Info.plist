@@ -26,6 +26,19 @@
 	<string>$(TeamIdentifierPrefix)com.thanhtran.s3finder.shared</string>
 	<key>S3FinderKeychainAccessGroup</key>
 	<string>$(AppIdentifierPrefix)com.thanhtran.s3finder.shared</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>com.thanhtran.s3finder.url</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>s3finder</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

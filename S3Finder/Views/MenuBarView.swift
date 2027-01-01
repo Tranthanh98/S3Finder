@@ -268,9 +268,8 @@ private struct MenuBarBucketRow: View {
         HStack(spacing: 8) {
             Button(action: onSelect) {
                 HStack(spacing: 8) {
-                    Image(systemName: isMounted ? "externaldrive.fill.badge.checkmark" : "externaldrive")
-                        .foregroundStyle(isMounted ? .green : .secondary)
-                        .frame(width: 18)
+                    ProviderIconView(provider: profile.provider, isMounted: isMounted, size: 18)
+                        .frame(width: 22)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(profile.displayName)
                             .font(.subheadline.weight(.medium))

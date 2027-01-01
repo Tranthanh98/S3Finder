@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="cloudGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#EBF5FF"/>
+    </linearGradient>
+  </defs>
+  <!-- Bold, balanced Apple-style cloud silhouette centered on folder front -->
+  <path d="M366 720
+           L658 720
+           C716 720 762 674 762 618
+           C762 567 725 524 676 516
+           C665 451 609 402 541 402
+           C484 402 435 436 414 484
+           C403 480 391 478 378 478
+           C320 478 274 524 274 582
+           C274 587 274 592 275 597
+           C264 611 258 629 258 648
+           C258 688 290 720 330 720
+           Z"
+        fill="url(#cloudGrad)"/>
+</svg>

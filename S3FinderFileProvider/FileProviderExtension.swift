@@ -130,6 +130,7 @@ final class FileProviderExtension: NSObject,
         let isFolder = type?.conforms(to: .directory) == true
         let parentID = DomainContext.recordID(for: itemTemplate.parentItemIdentifier)
         let mime = Self.mimeType(forFilename: name, contentType: type)
+        let mtime = itemTemplate.contentModificationDate ?? nil
         let overwrite = options.contains(.mayAlreadyExist)
         let progress = Progress(totalUnitCount: 100)
 
@@ -137,7 +138,7 @@ final class FileProviderExtension: NSObject,
             do {
                 let record = try await context.create(
                     parentID: parentID, name: name, isFolder: isFolder,
-                    contents: url, contentType: mime, mayOverwrite: overwrite, progress: progress
+                    contents: url, contentType: mime, mtime: mtime, mayOverwrite: overwrite, progress: progress
                 )
                 completionHandler(context.item(for: record), [], false, nil)
             } catch {
@@ -175,16 +176,26 @@ final class FileProviderExtension: NSObject,
         let newName: String? = renaming ? item.filename : nil
         let newParent: String? = reparenting ? DomainContext.recordID(for: item.parentItemIdentifier) : nil
         let contents: URL? = changedFields.contains(.contents) ? newContents : nil
+        let newMtime: Date? = changedFields.contains(.contentModificationDate) ? (item.contentModificationDate ?? nil) : nil
+        let baseETag = ConflictResolver.parseETag(fromContentVersion: version.contentVersion)
+        let mayOverwrite = options.contains(.mayAlreadyExist)
         let mime = Self.mimeType(forFilename: item.filename, contentType: item.contentType)
         let progress = Progress(totalUnitCount: 100)
 
         return run(progress) {
             do {
-                let record = try await context.modify(
-                    id: id, newParentID: newParent, newName: newName,
-                    contents: contents, contentType: mime, progress: progress
+                let outcome = try await context.modify(
+                    id: id,
+                    baseETag: baseETag,
+                    newParentID: newParent,
+                    newName: newName,
+                    contents: contents,
+                    contentType: mime,
+                    newMtime: newMtime,
+                    mayOverwrite: mayOverwrite,
+                    progress: progress
                 )
-                completionHandler(context.item(for: record), [], false, nil)
+                completionHandler(context.item(for: outcome.record), [], outcome.shouldFetchContent, nil)
             } catch {
                 completionHandler(nil, [], false, FileProviderErrors.map(error))
             }
@@ -246,6 +257,18 @@ final class FileProviderExtension: NSObject,
         let task = Task {
             do {
                 try Task.checkCancellation()
+                if actionRaw == S3FinderConstants.CustomActionID.viewVersions, let firstID = recordIDs.first {
+                    let deepLink = try context.versionHistoryDeepLink(forItemID: firstID)
+                    try Task.checkCancellation()
+                    await MainActor.run {
+                        guard !Task.isCancelled else { return }
+                        NSWorkspace.shared.open(deepLink)
+                    }
+                    progress.completedUnitCount = 1
+                    finishOnce.complete(nil)
+                    return
+                }
+
                 let result = try context.generateShareURLs(actionIdentifier: actionRaw, itemIDs: recordIDs)
                 try Task.checkCancellation()
                 let joined = result.urls.map(\.absoluteString).joined(separator: "\n")

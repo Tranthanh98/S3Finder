@@ -6,6 +6,7 @@ public enum S3Error: Error, LocalizedError, Equatable, Sendable {
     case accessDenied(String)
     case notFound(String)
     case conflict(String)
+    case archivedObject(storageClass: String, restoreInProgress: Bool)
     case networkError(String)
     case httpError(statusCode: Int, code: String?, message: String?)
     case xmlParseError(String)
@@ -24,6 +25,11 @@ public enum S3Error: Error, LocalizedError, Equatable, Sendable {
             return "Object or bucket not found: \(msg)"
         case .conflict(let msg):
             return "Conflict: \(msg)"
+        case .archivedObject(let storageClass, let restoreInProgress):
+            if restoreInProgress {
+                return "Object is archived (\(storageClass)) and a restore is currently in progress. Try opening again once restore finishes."
+            }
+            return "Object is archived in \(storageClass) storage and must be restored before it can be opened."
         case .networkError(let msg):
             return "Network error: \(msg)"
         case .httpError(let statusCode, let code, let message):

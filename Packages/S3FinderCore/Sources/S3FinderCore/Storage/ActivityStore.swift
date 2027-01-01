@@ -8,6 +8,8 @@ public enum ActivityKind: String, Codable, CaseIterable, Hashable, Sendable {
     case delete
     case refresh
     case link
+    case conflict
+    case restore
 
     public var displayName: String {
         switch self {
@@ -17,6 +19,8 @@ public enum ActivityKind: String, Codable, CaseIterable, Hashable, Sendable {
         case .delete: "Delete"
         case .refresh: "Refresh"
         case .link: "Copy Link"
+        case .conflict: "Conflict Copy"
+        case .restore: "Restore Version"
         }
     }
 
@@ -28,6 +32,8 @@ public enum ActivityKind: String, Codable, CaseIterable, Hashable, Sendable {
         case .delete: "trash.circle"
         case .refresh: "arrow.clockwise.circle"
         case .link: "link.circle"
+        case .conflict: "exclamationmark.2"
+        case .restore: "clock.arrow.circlepath"
         }
     }
 }

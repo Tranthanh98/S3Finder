@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="folderBackGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#4AA8FF"/>
+      <stop offset="100%" stop-color="#1962D6"/>
+    </linearGradient>
+  </defs>
+  <!-- macOS Finder-inspired folder back plate with smooth tab -->
+  <path d="M226 226
+           C185 226 152 259 152 300
+           L152 724
+           C152 773 191 812 240 812
+           L784 812
+           C833 812 872 773 872 724
+           L872 368
+           C872 323 835 286 790 286
+           L494 286
+           C468 286 449 276 433 258
+           L418 242
+           C402 230 385 226 364 226
+           Z"
+        fill="url(#folderBackGrad)"/>
+</svg>

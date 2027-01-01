@@ -20,11 +20,32 @@ struct ProfileEditorView: View {
     @State private var pollIntervalSeconds = S3FinderConstants.defaultPollIntervalSeconds
     @State private var publicBaseURL = ""
     @State private var generateThumbnails = true
+    @State private var conflictPolicy: S3ConflictPolicy = .keepBoth
+    @State private var deleteBehavior: S3DeleteBehavior = .standard
+    @State private var encryptionSelection: EncryptionSelection = .none
+    @State private var kmsKeyID = ""
     @State private var accessKey = ""
     @State private var secretKey = ""
     @State private var sessionToken = ""
 
+    enum EncryptionSelection: String, CaseIterable, Identifiable {
+        case none
+        case sseS3
+        case sseKMS
+
+        var id: String { rawValue }
+
+        var displayName: String {
+            switch self {
+            case .none: "Bucket default (None)"
+            case .sseS3: "SSE-S3 (AES-256)"
+            case .sseKMS: "SSE-KMS"
+            }
+        }
+    }
+
     @State private var testResult: TestResult?
+    @State private var showCredentialsHelp = false
     @State private var isTesting = false
     @State private var isBusy = false
     @State private var loaded = false
@@ -95,25 +116,40 @@ struct ProfileEditorView: View {
                     Text("Fetches images and PDFs up to 25 MB on demand for Finder previews without downloading them locally.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+
+                    Picker("Conflict handling", selection: $conflictPolicy) {
+                        ForEach(S3ConflictPolicy.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    Text("When a remote file changes on another machine before you save, Keep both preserves your local edits in a Conflicted Copy.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Picker("Delete behavior", selection: $deleteBehavior) {
+                        ForEach(S3DeleteBehavior.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    Text("On versioned buckets (such as Backblaze B2), Standard creates a recoverable delete marker while Permanent delete purges all versions to free storage immediately.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Picker("Server-side encryption", selection: $encryptionSelection) {
+                        ForEach(EncryptionSelection.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    if encryptionSelection == .sseKMS {
+                        TextField("KMS Key ID or ARN (optional)", text: $kmsKeyID, prompt: Text("alias/aws/s3 or arn:aws:kms:..."))
+                    }
+                    Text("Use Bucket default for Cloudflare R2 and Backblaze B2. Select SSE-S3 or SSE-KMS if your AWS S3 / MinIO bucket policy requires explicit encryption headers.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
 
             Section("Credentials (stored in Keychain)") {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("How to get your \(provider.displayName) keys")
-                        .font(.subheadline.weight(.semibold))
-                    ForEach(Array(provider.credentialsSteps.enumerated()), id: \.offset) { index, step in
-                        Text("\(index + 1). \(step)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        if let url = provider.credentialsConsoleURL {
-                            Link(provider.credentialsConsoleTitle, destination: url)
-                        }
-                        Link("Documentation", destination: provider.credentialsDocsURL)
-                    }
-                    .font(.caption)
+                Button("How to get your \(provider.displayName) keys…") {
+                    showCredentialsHelp = true
+                }
+                .buttonStyle(.link)
+                .popover(isPresented: $showCredentialsHelp, arrowEdge: .bottom) {
+                    CredentialsHelpView(provider: provider)
                 }
                 TextField("Access key ID", text: $accessKey)
                 if let warning = provider.credentialWarning(accessKeyId: accessKey) {
@@ -155,6 +191,9 @@ struct ProfileEditorView: View {
                             .disabled(!model.isMounted(existing))
                         Button("Force Refresh") { Task { await model.forceRefresh(existing) } }
                             .disabled(!model.isMounted(existing))
+                        Button("Version History…") {
+                            model.openVersionHistory(for: existing)
+                        }
                     }
                 }
             }
@@ -229,6 +268,19 @@ struct ProfileEditorView: View {
             pollIntervalSeconds = existing.pollIntervalSeconds
             publicBaseURL = existing.publicBaseURL?.absoluteString ?? ""
             generateThumbnails = existing.generateThumbnails
+            conflictPolicy = existing.conflictPolicy
+            deleteBehavior = existing.deleteBehavior
+            switch existing.encryptionMode {
+            case .none:
+                encryptionSelection = .none
+                kmsKeyID = ""
+            case .sseS3:
+                encryptionSelection = .sseS3
+                kmsKeyID = ""
+            case .sseKMS(let key):
+                encryptionSelection = .sseKMS
+                kmsKeyID = key ?? ""
+            }
             if let creds = model.credentials(for: existing) {
                 accessKey = creds.accessKeyId
                 secretKey = creds.secretAccessKey
@@ -256,8 +308,23 @@ struct ProfileEditorView: View {
             pollIntervalSeconds: pollIntervalSeconds,
             publicBaseURL: normalizedPublicBaseURL,
             generateThumbnails: generateThumbnails,
+            conflictPolicy: conflictPolicy,
+            deleteBehavior: deleteBehavior,
+            encryptionMode: selectedEncryptionMode,
             createdAt: existing?.createdAt ?? Date()
         )
+    }
+
+    private var selectedEncryptionMode: S3EncryptionMode {
+        switch encryptionSelection {
+        case .none:
+            return .none
+        case .sseS3:
+            return .sseS3
+        case .sseKMS:
+            let trimmed = kmsKeyID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .sseKMS(keyID: trimmed.isEmpty ? nil : trimmed)
+        }
     }
 
     private func draftCredentials() -> S3Credentials {

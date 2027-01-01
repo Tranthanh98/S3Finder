@@ -2,7 +2,7 @@ import Foundation
 
 /// Per-domain SQLite store holding the immutable UUID <-> S3 key mapping and the sync anchor.
 public final class MetadataStore: @unchecked Sendable {
-    public static let schemaVersion = 1
+    public static let schemaVersion = 2
 
     private let db: SQLiteDatabase
     private let lock = NSLock()
@@ -32,6 +32,7 @@ public final class MetadataStore: @unchecked Sendable {
                 is_implicit_folder INTEGER NOT NULL DEFAULT 0,
                 size               INTEGER NOT NULL DEFAULT 0,
                 etag               TEXT,
+                storage_class      TEXT,
                 content_version    INTEGER NOT NULL DEFAULT 1,
                 metadata_version   INTEGER NOT NULL DEFAULT 1,
                 mtime              REAL,
@@ -39,6 +40,11 @@ public final class MetadataStore: @unchecked Sendable {
                 updated_anchor     INTEGER NOT NULL DEFAULT 0
             )
             """)
+        // Idempotent v1 -> v2 migration for existing domain databases missing `storage_class`.
+        let existingColumns = Set(try db.query("PRAGMA table_info(items)") { $0.text(1) })
+        if !existingColumns.contains("storage_class") {
+            try db.execute("ALTER TABLE items ADD COLUMN storage_class TEXT")
+        }
         try db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_items_active_key ON items(s3_key) WHERE is_deleted = 0")
         try db.execute("CREATE INDEX IF NOT EXISTS idx_items_parent ON items(parent_id, is_deleted)")
         try db.execute("CREATE INDEX IF NOT EXISTS idx_items_anchor ON items(updated_anchor)")
@@ -55,7 +61,10 @@ public final class MetadataStore: @unchecked Sendable {
             )
             """)
         try db.execute(
-            "INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('current_anchor', '1'), ('schema_version', ?)",
+            "INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('current_anchor', '1')"
+        )
+        try db.execute(
+            "INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('schema_version', ?)",
             [.text(String(Self.schemaVersion))]
         )
         try db.execute("""
@@ -127,20 +136,26 @@ public final class MetadataStore: @unchecked Sendable {
         isFolder: Bool,
         size: Int64 = 0,
         etag: String? = nil,
+        storageClass: String? = nil,
         mtime: Date? = nil
     ) throws -> ItemRecord {
-        try transaction { try $0.createItem(parentID: parentID, name: name, isFolder: isFolder, size: size, etag: etag, mtime: mtime) }
+        try transaction { try $0.createItem(parentID: parentID, name: name, isFolder: isFolder, size: size, etag: etag, storageClass: storageClass, mtime: mtime) }
     }
 
     /// Rename and/or reparent while keeping `itemID` immutable. Descendant keys are rewritten.
     @discardableResult
-    public func moveItem(id: String, newParentID: String, newName: String) throws -> ItemRecord {
-        try transaction { try $0.moveItem(id: id, newParentID: newParentID, newName: newName) }
+    public func moveItem(id: String, newParentID: String, newName: String, overwriteExisting: Bool = false) throws -> ItemRecord {
+        try transaction { try $0.moveItem(id: id, newParentID: newParentID, newName: newName, overwriteExisting: overwriteExisting) }
     }
 
     @discardableResult
-    public func updateContent(id: String, size: Int64, etag: String?, mtime: Date?) throws -> ItemRecord {
-        try transaction { try $0.updateContent(id: id, size: size, etag: etag, mtime: mtime) }
+    public func updateContent(id: String, size: Int64, etag: String?, storageClass: String? = nil, mtime: Date?) throws -> ItemRecord {
+        try transaction { try $0.updateContent(id: id, size: size, etag: etag, storageClass: storageClass, mtime: mtime) }
+    }
+
+    @discardableResult
+    public func updateMetadata(id: String, mtime: Date?) throws -> ItemRecord {
+        try transaction { try $0.updateMetadata(id: id, mtime: mtime) }
     }
 
     public func deleteItem(id: String) throws {
@@ -158,7 +173,7 @@ public final class MetadataTransaction {
     }
 
     private static let columns = """
-        item_id, parent_id, s3_key, name, is_folder, is_implicit_folder, size, etag,
+        item_id, parent_id, s3_key, name, is_folder, is_implicit_folder, size, etag, storage_class,
         content_version, metadata_version, mtime, is_deleted, updated_anchor
         """
 
@@ -172,11 +187,12 @@ public final class MetadataTransaction {
             isImplicitFolder: row.bool(5),
             size: row.int(6),
             etag: row.optionalText(7),
-            contentVersion: row.int(8),
-            metadataVersion: row.int(9),
-            mtime: row.optionalDouble(10).map { Date(timeIntervalSince1970: $0) },
-            isDeleted: row.bool(11),
-            updatedAnchor: row.int(12)
+            storageClass: row.optionalText(8),
+            contentVersion: row.int(9),
+            metadataVersion: row.int(10),
+            mtime: row.optionalDouble(11).map { Date(timeIntervalSince1970: $0) },
+            isDeleted: row.bool(12),
+            updatedAnchor: row.int(13)
         )
     }
 
@@ -260,7 +276,7 @@ public final class MetadataTransaction {
         var rec = record
         rec.updatedAnchor = try stampAnchor()
         try db.execute("""
-            INSERT INTO items(\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO items(\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             Self.params(rec)
         )
@@ -273,8 +289,8 @@ public final class MetadataTransaction {
         rec.updatedAnchor = try stampAnchor()
         try db.execute("""
             UPDATE items SET parent_id = ?2, s3_key = ?3, name = ?4, is_folder = ?5, is_implicit_folder = ?6,
-                size = ?7, etag = ?8, content_version = ?9, metadata_version = ?10, mtime = ?11,
-                is_deleted = ?12, updated_anchor = ?13
+                size = ?7, etag = ?8, storage_class = ?9, content_version = ?10, metadata_version = ?11, mtime = ?12,
+                is_deleted = ?13, updated_anchor = ?14
             WHERE item_id = ?1
             """,
             Self.params(rec)
@@ -286,7 +302,7 @@ public final class MetadataTransaction {
         [
             .text(r.itemID), .text(r.parentID), .text(r.s3Key), .text(r.name),
             SQLiteValue(r.isFolder), SQLiteValue(r.isImplicitFolder),
-            .int(r.size), SQLiteValue(r.etag),
+            .int(r.size), SQLiteValue(r.etag), SQLiteValue(r.storageClass),
             .int(r.contentVersion), .int(r.metadataVersion),
             SQLiteValue(r.mtime?.timeIntervalSince1970), SQLiteValue(r.isDeleted), .int(r.updatedAnchor)
         ]
@@ -298,6 +314,7 @@ public final class MetadataTransaction {
         isFolder: Bool,
         size: Int64,
         etag: String?,
+        storageClass: String? = nil,
         mtime: Date?
     ) throws -> ItemRecord {
         guard let parent = try item(id: parentID), !parent.isDeleted, parent.isFolder else {
@@ -314,20 +331,31 @@ public final class MetadataTransaction {
             isFolder: isFolder,
             size: isFolder ? 0 : size,
             etag: etag,
+            storageClass: storageClass,
             mtime: mtime
         ))
     }
 
-    public func updateContent(id: String, size: Int64, etag: String?, mtime: Date?) throws -> ItemRecord {
+    public func updateContent(id: String, size: Int64, etag: String?, storageClass: String? = nil, mtime: Date?) throws -> ItemRecord {
         guard var rec = try item(id: id), !rec.isDeleted else { throw S3Error.notFound(id) }
         rec.size = size
         rec.etag = etag
+        if let storageClass {
+            rec.storageClass = storageClass
+        }
         rec.mtime = mtime
         rec.contentVersion += 1
         return try update(rec)
     }
 
-    public func moveItem(id: String, newParentID: String, newName: String) throws -> ItemRecord {
+    public func updateMetadata(id: String, mtime: Date?) throws -> ItemRecord {
+        guard var rec = try item(id: id), !rec.isDeleted else { throw S3Error.notFound(id) }
+        rec.mtime = mtime
+        rec.metadataVersion += 1
+        return try update(rec)
+    }
+
+    public func moveItem(id: String, newParentID: String, newName: String, overwriteExisting: Bool = false) throws -> ItemRecord {
         guard var rec = try item(id: id), !rec.isDeleted, !rec.isRoot else { throw S3Error.notFound(id) }
         guard let newParent = try item(id: newParentID), !newParent.isDeleted, newParent.isFolder else {
             throw S3Error.notFound("parent \(newParentID)")
@@ -339,7 +367,11 @@ public final class MetadataTransaction {
             throw S3Error.conflict("cannot move a folder into itself")
         }
         if let existing = try activeItem(forKey: newKey), existing.itemID != id {
-            throw S3Error.conflict("item already exists at \(newKey)")
+            if overwriteExisting && !existing.isFolder && !rec.isFolder {
+                try markDeleted(id: existing.itemID)
+            } else {
+                throw S3Error.conflict("item already exists at \(newKey)")
+            }
         }
 
         if rec.isFolder {

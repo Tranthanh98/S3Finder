@@ -49,7 +49,7 @@ struct ActivityView: View {
     // MARK: - Filter Bar
 
     private var filterBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Picker("Filter", selection: $filter) {
                 ForEach(Filter.allCases) { item in
                     Text(label(for: item)).tag(item)
@@ -57,9 +57,9 @@ struct ActivityView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 260)
+            .fixedSize()
 
-            Spacer()
+            Spacer(minLength: 8)
 
             if !model.profiles.isEmpty {
                 Picker("Bucket", selection: $selectedDomainID) {
@@ -69,11 +69,11 @@ struct ActivityView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(maxWidth: 180)
+                .fixedSize()
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     private func label(for filter: Filter) -> String {
@@ -313,7 +313,7 @@ private struct HistoryActivityRow: View {
         switch item.state {
         case .failed: .red
         case .cancelled: .orange
-        case .completed: .green
+        case .completed: item.kind == .conflict ? .orange : .green
         case .inProgress: .blue
         }
     }

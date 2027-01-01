@@ -108,6 +108,13 @@ struct ProfileListView: View {
         .onAppear {
             if let delegate = NSApp.delegate as? AppDelegate {
                 delegate.openMainWindowHandler = { openWindow(id: "main") }
+                delegate.openURLHandler = { url in model.handleIncomingURL(url) }
+            }
+        }
+        .sheet(item: $bindableModel.versionHistoryRequest) { request in
+            if let profile = model.profiles.first(where: { $0.id == request.profileID }) {
+                VersionHistoryView(profile: profile, initialPrefix: request.initialPrefix)
+                    .environment(model)
             }
         }
         .alert(
@@ -129,9 +136,9 @@ private struct ProfileRow: View {
     let profile: S3Profile
 
     var body: some View {
-        HStack {
-            Image(systemName: model.isMounted(profile) ? "externaldrive.fill.badge.checkmark" : "externaldrive")
-                .foregroundStyle(model.isMounted(profile) ? .green : .secondary)
+        HStack(spacing: 8) {
+            ProviderIconView(provider: profile.provider, isMounted: model.isMounted(profile), size: 18)
+                .frame(width: 22)
             VStack(alignment: .leading) {
                 Text(profile.displayName).lineLimit(1)
                 Text("\(profile.provider.displayName) · \(profile.bucket)")

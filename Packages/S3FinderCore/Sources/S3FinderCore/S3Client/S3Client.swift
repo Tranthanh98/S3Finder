@@ -151,17 +151,31 @@ public final class S3Client: S3ClientProtocol, Sendable {
         to destinationURL: URL,
         progress: Progress? = nil
     ) async throws -> S3ObjectMetadata {
+        try await downloadObject(key: key, versionId: nil, to: destinationURL, progress: progress)
+    }
+
+    public func downloadObject(
+        key: String,
+        versionId: String?,
+        to destinationURL: URL,
+        progress: Progress? = nil
+    ) async throws -> S3ObjectMetadata {
         try await retryPolicy.execute {
-            try await self.performDownload(key: key, to: destinationURL, progress: progress)
+            try await self.performDownload(key: key, versionId: versionId, to: destinationURL, progress: progress)
         }
     }
 
     private func performDownload(
         key: String,
+        versionId: String?,
         to destinationURL: URL,
         progress: Progress?
     ) async throws -> S3ObjectMetadata {
-        let request = try buildSignedRequest(method: "GET", key: key)
+        var query: [(String, String)] = []
+        if let versionId, !versionId.isEmpty {
+            query.append(("versionId", versionId))
+        }
+        let request = try buildSignedRequest(method: "GET", key: key, queryItems: query)
         let taskBox = TaskBox()
         let observerBox = ObservationBox()
 
@@ -223,6 +237,22 @@ public final class S3Client: S3ClientProtocol, Sendable {
         contentType: String? = nil,
         progress: Progress? = nil
     ) async throws -> S3ObjectMetadata {
+        try await uploadObject(
+            key: key,
+            from: fileURL,
+            contentType: contentType,
+            ifMatchETag: nil,
+            progress: progress
+        )
+    }
+
+    public func uploadObject(
+        key: String,
+        from fileURL: URL,
+        contentType: String? = nil,
+        ifMatchETag: String?,
+        progress: Progress? = nil
+    ) async throws -> S3ObjectMetadata {
         let attributes: [FileAttributeKey: Any]
         do {
             attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
@@ -247,6 +277,7 @@ public final class S3Client: S3ClientProtocol, Sendable {
                 from: fileURL,
                 fileSize: fileSize,
                 contentType: contentType,
+                ifMatchETag: ifMatchETag,
                 progress: progress
             )
         }
@@ -254,14 +285,19 @@ public final class S3Client: S3ClientProtocol, Sendable {
 
     public func createFolderMarker(key: String) async throws {
         let folderKey = key.hasSuffix("/") ? key : key + "/"
+        var headers: [String: String] = [
+            "Content-Length": "0",
+            "Content-Type": "application/x-directory"
+        ]
+        for (k, v) in profile.encryptionMode.sseHeaders {
+            headers[k] = v
+        }
+        let finalHeaders = headers
         try await retryPolicy.execute {
             let request = try self.buildSignedRequest(
                 method: "PUT",
                 key: folderKey,
-                headers: [
-                    "Content-Length": "0",
-                    "Content-Type": "application/x-directory"
-                ],
+                headers: finalHeaders,
                 payloadHash: .empty
             )
             let (data, response) = try await self.performDataRequest(request)
@@ -292,11 +328,16 @@ public final class S3Client: S3ClientProtocol, Sendable {
         }
 
         let copySource = "/\(SigV4Signer.uriEncode(profile.bucket, encodeSlash: true))/\(SigV4Signer.uriEncode(sourceKey, encodeSlash: false))"
+        var headers: [String: String] = ["x-amz-copy-source": copySource]
+        for (k, v) in profile.encryptionMode.sseHeaders {
+            headers[k] = v
+        }
+        let finalHeaders = headers
         return try await retryPolicy.execute {
             let request = try self.buildSignedRequest(
                 method: "PUT",
                 key: destinationKey,
-                headers: ["x-amz-copy-source": copySource],
+                headers: finalHeaders,
                 payloadHash: .empty
             )
             let (data, response) = try await self.performDataRequest(request)
@@ -307,14 +348,26 @@ public final class S3Client: S3ClientProtocol, Sendable {
                 size: effectiveSize,
                 etag: copyETag ?? headerMeta.etag,
                 lastModified: headerMeta.lastModified ?? Date(),
-                contentType: headerMeta.contentType
+                contentType: headerMeta.contentType,
+                storageClass: headerMeta.storageClass,
+                restoreStatus: headerMeta.restoreStatus,
+                versionId: headerMeta.versionId
             )
         }
     }
 
     public func deleteObject(key: String) async throws {
+        try await deleteObject(key: key, versionId: nil)
+    }
+
+    public func deleteObject(key: String, versionId: String?) async throws {
+        var query: [(String, String)] = []
+        if let versionId, !versionId.isEmpty {
+            query.append(("versionId", versionId))
+        }
+        let finalQuery = query
         try await retryPolicy.execute {
-            let request = try self.buildSignedRequest(method: "DELETE", key: key)
+            let request = try self.buildSignedRequest(method: "DELETE", key: key, queryItems: finalQuery)
             let (data, response) = try await self.performDataRequest(request)
             if response.statusCode == 404 {
                 return
@@ -324,15 +377,19 @@ public final class S3Client: S3ClientProtocol, Sendable {
     }
 
     public func deleteObjects(keys: [String]) async throws -> [S3DeleteFailure] {
-        guard !keys.isEmpty else { return [] }
+        try await deleteObjectVersions(targets: keys.map { S3VersionDeleteTarget(key: $0, versionId: nil) })
+    }
+
+    public func deleteObjectVersions(targets: [S3VersionDeleteTarget]) async throws -> [S3DeleteFailure] {
+        guard !targets.isEmpty else { return [] }
         var allFailures: [S3DeleteFailure] = []
         let chunkSize = 1000
         var index = 0
-        while index < keys.count {
+        while index < targets.count {
             try Task.checkCancellation()
-            let end = min(index + chunkSize, keys.count)
-            let batch = Array(keys[index..<end])
-            let body = S3XMLParser.buildDeleteObjectsXML(keys: batch)
+            let end = min(index + chunkSize, targets.count)
+            let batch = Array(targets[index..<end])
+            let body = S3XMLParser.buildDeleteObjectVersionsXML(targets: batch)
             let md5 = SigV4Signer.contentMD5Base64(body)
             let failures = try await retryPolicy.execute {
                 var request = try self.buildSignedRequest(
@@ -357,6 +414,136 @@ public final class S3Client: S3ClientProtocol, Sendable {
         return allFailures
     }
 
+    // MARK: - Versioning & Glacier Restore
+
+    public func getBucketVersioning() async throws -> S3BucketVersioningStatus {
+        try await retryPolicy.execute {
+            let request = try self.buildSignedRequest(method: "GET", key: nil, queryItems: [("versioning", "")])
+            let (data, response) = try await self.performDataRequest(request)
+            try self.validate(response: response, body: data)
+            return try S3XMLParser.parseBucketVersioning(data)
+        }
+    }
+
+    public func listObjectVersions(
+        prefix: String,
+        keyMarker: String? = nil,
+        versionIdMarker: String? = nil,
+        maxKeys: Int = S3FinderConstants.defaultMaxKeys
+    ) async throws -> S3VersionListResult {
+        var query: [(String, String)] = [
+            ("versions", ""),
+            ("max-keys", String(maxKeys))
+        ]
+        if !prefix.isEmpty {
+            query.append(("prefix", prefix))
+        }
+        if let keyMarker, !keyMarker.isEmpty {
+            query.append(("key-marker", keyMarker))
+        }
+        if let versionIdMarker, !versionIdMarker.isEmpty {
+            query.append(("version-id-marker", versionIdMarker))
+        }
+        let finalQuery = query
+        return try await retryPolicy.execute {
+            let request = try self.buildSignedRequest(method: "GET", key: nil, queryItems: finalQuery)
+            let (data, response) = try await self.performDataRequest(request)
+            try self.validate(response: response, body: data)
+            return try S3XMLParser.parseListObjectVersions(data)
+        }
+    }
+
+    /// Lists all object versions and delete markers under `prefix` (optionally filtered to `exactKey`).
+    public func listAllVersions(under prefix: String, exactKey: String? = nil) async throws -> [S3ObjectVersion] {
+        var results: [S3ObjectVersion] = []
+        var keyMarker: String?
+        var versionIdMarker: String?
+        repeat {
+            let page = try await listObjectVersions(
+                prefix: exactKey ?? prefix,
+                keyMarker: keyMarker,
+                versionIdMarker: versionIdMarker,
+                maxKeys: S3FinderConstants.defaultMaxKeys
+            )
+            if let exactKey {
+                results.append(contentsOf: page.versions.filter { $0.key == exactKey })
+                // Keys are returned in lexicographical order; once past exactKey we can stop.
+                if page.versions.contains(where: { $0.key > exactKey }) {
+                    break
+                }
+            } else {
+                results.append(contentsOf: page.versions)
+            }
+            if page.isTruncated {
+                keyMarker = page.nextKeyMarker
+                versionIdMarker = page.nextVersionIdMarker
+                if keyMarker == nil { break }
+            } else {
+                keyMarker = nil
+                versionIdMarker = nil
+            }
+        } while keyMarker != nil
+        return results
+    }
+
+    /// Restores an older version to become the latest version via server-side CopyObject with `?versionId=...`.
+    public func restoreObjectVersion(key: String, versionId: String) async throws -> S3ObjectMetadata {
+        let encodedSource = "/\(SigV4Signer.uriEncode(profile.bucket, encodeSlash: true))/\(SigV4Signer.uriEncode(key, encodeSlash: false))?versionId=\(SigV4Signer.uriEncode(versionId, encodeSlash: true))"
+        var headers: [String: String] = ["x-amz-copy-source": encodedSource]
+        for (k, v) in profile.encryptionMode.sseHeaders {
+            headers[k] = v
+        }
+        let finalHeaders = headers
+        return try await retryPolicy.execute {
+            let request = try self.buildSignedRequest(
+                method: "PUT",
+                key: key,
+                headers: finalHeaders,
+                payloadHash: .empty
+            )
+            let (data, response) = try await self.performDataRequest(request)
+            try self.validate(response: response, body: data)
+            let copyETag = try? S3XMLParser.parseCopyPartResult(data)
+            let headerMeta = Self.metadata(from: response)
+            return S3ObjectMetadata(
+                size: headerMeta.size,
+                etag: copyETag ?? headerMeta.etag,
+                lastModified: headerMeta.lastModified ?? Date(),
+                contentType: headerMeta.contentType,
+                storageClass: headerMeta.storageClass,
+                restoreStatus: headerMeta.restoreStatus,
+                versionId: headerMeta.versionId
+            )
+        }
+    }
+
+    /// Initiates a temporary restore for an archived (Glacier / Deep Archive) object.
+    public func restoreArchivedObject(key: String, days: Int = 7, tier: S3RestoreTier = .standard) async throws {
+        let body = S3XMLParser.buildRestoreObjectXML(days: days, tier: tier)
+        let md5 = SigV4Signer.contentMD5Base64(body)
+        try await retryPolicy.execute {
+            var request = try self.buildSignedRequest(
+                method: "POST",
+                key: key,
+                queryItems: [("restore", "")],
+                headers: [
+                    "Content-Type": "application/xml",
+                    "Content-MD5": md5,
+                    "Content-Length": String(body.count)
+                ],
+                payloadHash: .data(body)
+            )
+            request.httpBody = body
+            let (data, response) = try await self.performDataRequest(request)
+            // 200 = already restored, 202 = restore initiated, 409 RestoreAlreadyInProgress = already in progress.
+            if response.statusCode == 409,
+               S3XMLParser.parseError(data)?.code == "RestoreAlreadyInProgress" {
+                return
+            }
+            try self.validate(response: response, body: data)
+        }
+    }
+
     // MARK: - Single PUT & Multipart Upload/Copy
 
     private func putSingleObject(
@@ -364,6 +551,7 @@ public final class S3Client: S3ClientProtocol, Sendable {
         from fileURL: URL,
         fileSize: Int64,
         contentType: String?,
+        ifMatchETag: String?,
         progress: Progress?
     ) async throws -> S3ObjectMetadata {
         let isHTTPS = profile.endpointURL.scheme?.lowercased() == "https"
@@ -382,6 +570,12 @@ public final class S3Client: S3ClientProtocol, Sendable {
         ]
         if let contentType, !contentType.isEmpty {
             headers["Content-Type"] = contentType
+        }
+        if let etag = S3ObjectEntry.cleanETag(ifMatchETag), profile.provider != .backblazeB2 {
+            headers["If-Match"] = "\"\(etag)\""
+        }
+        for (k, v) in profile.encryptionMode.sseHeaders {
+            headers[k] = v
         }
 
         let request = try buildSignedRequest(
@@ -576,7 +770,7 @@ public final class S3Client: S3ClientProtocol, Sendable {
     }
 
     private func initiateMultipartUpload(key: String, contentType: String?) async throws -> String {
-        var headers: [String: String] = [:]
+        var headers: [String: String] = profile.encryptionMode.sseHeaders
         if let contentType, !contentType.isEmpty {
             headers["Content-Type"] = contentType
         }
@@ -802,6 +996,11 @@ public final class S3Client: S3ClientProtocol, Sendable {
             if code == "InvalidAccessKeyId" || code == "SignatureDoesNotMatch" || code == "ExpiredToken" {
                 return .authenticationFailed("\(code ?? "403"): \(message)")
             }
+            if code == "InvalidObjectState" {
+                let storageClass = response.value(forHTTPHeaderField: "x-amz-storage-class") ?? "GLACIER"
+                let restore = S3RestoreStatus.parse(header: response.value(forHTTPHeaderField: "x-amz-restore"))
+                return .archivedObject(storageClass: storageClass, restoreInProgress: restore == .inProgress)
+            }
             return .accessDenied(message)
         case 404:
             return .notFound(message)
@@ -828,7 +1027,18 @@ public final class S3Client: S3ClientProtocol, Sendable {
         let etag = response.value(forHTTPHeaderField: "ETag")
         let lastModified = response.value(forHTTPHeaderField: "Last-Modified").flatMap { S3XMLParser.parseHTTPDate($0) }
         let contentType = response.value(forHTTPHeaderField: "Content-Type")
-        return S3ObjectMetadata(size: contentLength, etag: etag, lastModified: lastModified, contentType: contentType)
+        let storageClass = response.value(forHTTPHeaderField: "x-amz-storage-class")
+        let restoreStatus = S3RestoreStatus.parse(header: response.value(forHTTPHeaderField: "x-amz-restore"))
+        let versionId = response.value(forHTTPHeaderField: "x-amz-version-id")
+        return S3ObjectMetadata(
+            size: contentLength,
+            etag: etag,
+            lastModified: lastModified,
+            contentType: contentType,
+            storageClass: storageClass,
+            restoreStatus: restoreStatus,
+            versionId: versionId
+        )
     }
 }
 

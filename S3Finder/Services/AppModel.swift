@@ -9,11 +9,18 @@ enum SidebarDestination: Hashable {
     case newBucket
 }
 
+struct VersionHistoryRequest: Identifiable, Hashable {
+    let id = UUID()
+    let profileID: UUID
+    let initialPrefix: String
+}
+
 @Observable
 final class AppModel {
     var profiles: [S3Profile] = []
     var mountedIDs: Set<String> = []
     var selectedDestination: SidebarDestination?
+    var versionHistoryRequest: VersionHistoryRequest?
     var errorMessage: String?
     var hideDockWhenClosed: Bool {
         didSet {
@@ -149,5 +156,37 @@ final class AppModel {
             retryPolicy: .none
         )
         try await client.headBucket()
+    }
+
+    func makeClient(for profile: S3Profile) throws -> S3Client {
+        guard let creds = credentials(for: profile) else {
+            throw S3Error.authenticationFailed("Missing Keychain credentials for \(profile.displayName).")
+        }
+        return S3Client(profile: profile, credentials: creds)
+    }
+
+    func openVersionHistory(for profile: S3Profile, prefix: String = "") {
+        selectedDestination = .bucket(profile.id)
+        versionHistoryRequest = VersionHistoryRequest(profileID: profile.id, initialPrefix: prefix)
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        guard url.scheme?.lowercased() == S3FinderConstants.urlScheme,
+              url.host?.lowercased() == "versions",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return
+        }
+        let query = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        guard let domainID = query["domain"], !domainID.isEmpty else { return }
+        let fullKey = query["key"] ?? ""
+
+        Task {
+            if profiles.isEmpty {
+                await reload()
+            }
+            guard let profile = profiles.first(where: { $0.domainIdentifier == domainID }) else { return }
+            let relative = profile.relativeKey(fromFullS3Key: fullKey) ?? fullKey
+            openVersionHistory(for: profile, prefix: relative)
+        }
     }
 }

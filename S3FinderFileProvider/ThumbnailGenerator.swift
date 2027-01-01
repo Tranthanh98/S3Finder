@@ -23,6 +23,7 @@ final class ThumbnailGenerator: Sendable {
         guard profile.generateThumbnails,
               !record.isFolder,
               !record.isDeleted,
+              !record.isArchived,
               record.size > 0,
               record.size <= S3FinderConstants.maxThumbnailSourceBytes else {
             return nil

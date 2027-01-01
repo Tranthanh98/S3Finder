@@ -12,6 +12,7 @@ public struct ItemRecord: Equatable, Sendable {
     public var isImplicitFolder: Bool
     public var size: Int64
     public var etag: String?
+    public var storageClass: String?
     public var contentVersion: Int64
     public var metadataVersion: Int64
     public var mtime: Date?
@@ -19,6 +20,7 @@ public struct ItemRecord: Equatable, Sendable {
     public var updatedAnchor: Int64
 
     public var isRoot: Bool { itemID == S3FinderConstants.rootContainerIdentifier }
+    public var isArchived: Bool { S3StorageClass.isArchived(storageClass) }
 
     public init(
         itemID: String = UUID().uuidString,
@@ -29,6 +31,7 @@ public struct ItemRecord: Equatable, Sendable {
         isImplicitFolder: Bool = false,
         size: Int64 = 0,
         etag: String? = nil,
+        storageClass: String? = nil,
         contentVersion: Int64 = 1,
         metadataVersion: Int64 = 1,
         mtime: Date? = nil,
@@ -43,6 +46,7 @@ public struct ItemRecord: Equatable, Sendable {
         self.isImplicitFolder = isImplicitFolder
         self.size = size
         self.etag = etag
+        self.storageClass = storageClass
         self.contentVersion = contentVersion
         self.metadataVersion = metadataVersion
         self.mtime = mtime

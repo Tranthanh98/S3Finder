@@ -22,11 +22,13 @@ public enum S3FinderConstants {
     public static let thumbnailCacheLimitBytes: Int64 = 100 * 1024 * 1024 // 100 MiB
     public static let activityHistoryLimit: Int = 200
     public static let activityDarwinNotificationName = "com.thanhtran.s3finder.activity.updated"
+    public static let urlScheme = "s3finder"
 
     public enum CustomActionID {
         public static let copyPresigned1h = "com.thanhtran.s3finder.action.copyPresigned1h"
         public static let copyPresigned24h = "com.thanhtran.s3finder.action.copyPresigned24h"
         public static let copyPresigned7d = "com.thanhtran.s3finder.action.copyPresigned7d"
         public static let copyPublicURL = "com.thanhtran.s3finder.action.copyPublicURL"
+        public static let viewVersions = "com.thanhtran.s3finder.action.viewVersions"
     }
 }

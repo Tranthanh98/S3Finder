@@ -1,0 +1,104 @@
+{
+  "color-space-for-untagged-svg-colors": "display-p3",
+  "fill": {
+    "linear-gradient": [
+      "display-p3:0.10000,0.46000,0.98000,1.00000",
+      "display-p3:0.03500,0.20000,0.64000,1.00000"
+    ],
+    "orientation": {
+      "start": { "x": 0.5, "y": 0.0 },
+      "stop": { "x": 0.5, "y": 1.0 }
+    }
+  },
+  "fill-specializations": [
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "display-p3:0.09000,0.11000,0.16000,1.00000",
+          "display-p3:0.04500,0.05500,0.08500,1.00000"
+        ],
+        "orientation": {
+          "start": { "x": 0.5, "y": 0.0 },
+          "stop": { "x": 0.5, "y": 1.0 }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "CloudEmblem",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.35
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.08
+      },
+      "specular": true,
+      "layers": [
+        {
+          "name": "S3BucketAccent",
+          "image-name": "bucket-accent.svg",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "display-p3:0.82000,0.93000,1.00000,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "name": "S3Cloud",
+          "image-name": "cloud-emblem.svg",
+          "glass": true
+        }
+      ]
+    },
+    {
+      "name": "FolderFront",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.45
+      },
+      "specular": true,
+      "layers": [
+        {
+          "name": "FolderPocket",
+          "image-name": "folder-front.svg",
+          "glass": true
+        }
+      ]
+    },
+    {
+      "name": "FolderBack",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.35
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.30
+      },
+      "layers": [
+        {
+          "name": "FolderBackTab",
+          "image-name": "folder-back.svg",
+          "glass": true
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

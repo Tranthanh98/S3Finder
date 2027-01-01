@@ -40,13 +40,13 @@ Mục tiêu: trải nghiệm hằng ngày tiện lợi như Mountain Duck.
 - [x] **Thumbnails (`NSFileProviderThumbnailing`)**: Tạo và cache thumbnail JPEG (ImageIO cho ảnh + CGPDFDocument cho PDF, giới hạn nguồn ≤ 25 MiB, disk cache LRU 100 MiB trong App Group, có toggle tắt/bật theo từng bucket) mà không materialize file vào Finder.
 - [x] **Activity & Transfer Status**: SQLite WAL dùng chung trong App Group + Darwin notification theo dõi real-time các file đang upload/download, tốc độ, lịch sử copy link và log lỗi (kèm gợi ý troubleshooting) ngay trên Menu Bar và tab Activity.
 
-### Phase 6 — Reliability & S3 Advanced
+### Phase 6 — Reliability & S3 Advanced (Đã hoàn thành)
 Mục tiêu: an toàn dữ liệu khi dùng nhiều máy và khai thác tốt hơn các tính năng đặc thù của S3.
 
-- [ ] **Conflict Detection (`If-Match` / `baseVersion`)**: Trước khi ghi đè file trong `modifyItem`, kiểm tra ETag hiện tại trên remote; nếu đã thay đổi từ máy khác thì lưu bản conflict riêng thay vì ghi đè mất dữ liệu.
-- [ ] **Kiểm thử Atomic Save với các app macOS**: Test & tinh chỉnh edge case khi sửa trực tiếp file bằng Preview, Pages, Word, VS Code, Obsidian trên ổ S3.
-- [ ] **Xử lý S3 Versioning (đặc biệt trên Backblaze B2)**: Tùy chọn xóa hẳn phiên bản hay chỉ tạo delete marker; xem/khôi phục version cũ.
-- [ ] **Storage Class & Encryption**: Cảnh báo khi mở object thuộc Glacier/Archive; hỗ trợ tùy chọn Server-Side Encryption (SSE-S3 / SSE-KMS).
+- [x] **Conflict Detection (`If-Match` / `baseVersion`)**: Kiểm tra ETag remote 2 lớp (pre-flight `HeadObject` cho mọi provider + conditional `If-Match` trên S3/R2/MinIO); khi có xung đột sẽ lưu bản local sang file `Conflicted Copy` kế bên, tải lại bản remote mới nhất (`shouldFetchContent = true`) và ghi nhận vào Activity (có tùy chọn đổi sang `Overwrite remote` theo từng bucket).
+- [x] **Tinh chỉnh Atomic Save cho app macOS**: Lọc file tạm/lock của Cocoa/Preview/Pages/Word/LibreOffice/Vim (`(A Document Being Saved By …)`, `.sb-*`, `.dat.nosync*`, `~$*`, `~WRL*.tmp`, `.~lock.*#`, `*.swp`), bảo toàn `contentModificationDate` khi chỉ cập nhật metadata, tối ưu `modifyItem` kết hợp rename+content không gọi `CopyObject` dư và hỗ trợ `mayAlreadyExist`.
+- [x] **Xử lý S3 Versioning (đặc biệt trên Backblaze B2)**: Tùy chọn xóa tiêu chuẩn (Delete Marker) hay xóa vĩnh viễn mọi version (`Permanent delete`), cộng thêm màn hình **Version History** (mở từ app chính hoặc chuột phải `View Version History…` trong Finder qua `s3finder://`) để xem, khôi phục version cũ, undelete, tải bản sao hoặc xóa hẳn version.
+- [x] **Storage Class & Encryption**: Migration SQLite v2 lưu `storage_class`, cảnh báo rõ khi mở object Glacier/Deep Archive (kiểm tra `x-amz-restore` và bỏ qua thumbnail), hỗ trợ gửi yêu cầu Restore Glacier, và tùy chọn Server-Side Encryption (**SSE-S3** / **SSE-KMS** kèm KMS Key ID/ARN) cho mọi thao tác upload/copy.
 
 ### Phase 7 — Packaging & Distribution
 Mục tiêu: build và phát hành bản Release chuẩn macOS ngoài App Store (theo chuẩn tương tự Commit+).
