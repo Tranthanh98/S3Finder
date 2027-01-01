@@ -33,6 +33,10 @@ public struct FolderReconciler: Sendable {
             return try store.children(of: folderID)
         }
 
+        // Record the store anchor before hitting the network so we don't clobber concurrent local
+        // mutations (create/delete/move) with a stale pre-mutation listing snapshot.
+        let snapshotAnchor = try store.currentAnchor()
+
         let profile = client.profile
         let fullPrefix = profile.fullS3Key(forRelativeKey: folder.s3Key)
 
@@ -62,6 +66,15 @@ public struct FolderReconciler: Sendable {
         } while token != nil
 
         return try store.transaction { tx in
+            guard let currentFolder = try tx.item(id: folderID), !currentFolder.isDeleted, currentFolder.isFolder else {
+                throw S3Error.notFound("folder \(folderID)")
+            }
+            // A local mutation or another reconcile committed while `listObjectsV2` was in flight;
+            // discard this stale snapshot rather than tombstoning newly created items or resurrecting deleted ones.
+            if try tx.currentAnchor() != snapshotAnchor {
+                return try tx.activeChildren(of: folderID)
+            }
+
             var seen = Set<String>()
 
             for file in files {

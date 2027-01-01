@@ -17,6 +17,7 @@ struct ProfileEditorView: View {
     @State private var rootPrefix = ""
     @State private var addressing: S3AddressingStyle = .pathStyle
     @State private var isReadOnly = false
+    @State private var pollIntervalSeconds = S3FinderConstants.defaultPollIntervalSeconds
     @State private var accessKey = ""
     @State private var secretKey = ""
     @State private var sessionToken = ""
@@ -65,6 +66,16 @@ struct ProfileEditorView: View {
                     Picker("Addressing style", selection: $addressing) {
                         ForEach(S3AddressingStyle.allCases, id: \.self) { Text($0.displayName).tag($0) }
                     }
+                    Picker("Background refresh", selection: $pollIntervalSeconds) {
+                        Text("Manual only").tag(0)
+                        Text("Every 30 seconds").tag(30)
+                        Text("Every 1 minute").tag(60)
+                        Text("Every 5 minutes").tag(300)
+                        Text("Every 15 minutes").tag(900)
+                    }
+                    Text("How often opened folders check S3 for remote changes. Choose Manual only to minimize API calls.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -181,6 +192,7 @@ struct ProfileEditorView: View {
             rootPrefix = existing.rootPrefix
             addressing = existing.addressingStyle
             isReadOnly = existing.isReadOnly
+            pollIntervalSeconds = existing.pollIntervalSeconds
             if let creds = model.credentials(for: existing) {
                 accessKey = creds.accessKeyId
                 secretKey = creds.secretAccessKey
@@ -205,6 +217,7 @@ struct ProfileEditorView: View {
             addressingStyle: addressing,
             isReadOnly: isReadOnly,
             isEnabled: true,
+            pollIntervalSeconds: pollIntervalSeconds,
             createdAt: existing?.createdAt ?? Date()
         )
     }

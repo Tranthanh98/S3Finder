@@ -13,4 +13,6 @@ public enum S3FinderConstants {
     public static let singlePartCopyLimitBytes: Int64 = 5 * 1024 * 1024 * 1024 // 5 GiB
     public static let multipartThresholdBytes: Int64 = 100 * 1024 * 1024 // 100 MiB
     public static let defaultMultipartPartSizeBytes: Int64 = 16 * 1024 * 1024 // 16 MiB
+    public static let defaultMultipartConcurrency = 4
+    public static let defaultPollIntervalSeconds = 60
 }

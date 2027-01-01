@@ -23,14 +23,26 @@ public final class S3Client: S3ClientProtocol, Sendable {
     public let profile: S3Profile
     private let signer: SigV4Signer
     private let session: URLSession
+    public let retryPolicy: RetryPolicy
+    public let multipartConcurrency: Int
+    public let multipartThresholdBytes: Int64
+    public let multipartPartSizeBytes: Int64
 
     public init(
         profile: S3Profile,
         credentials: S3Credentials,
-        session: URLSession? = nil
+        session: URLSession? = nil,
+        retryPolicy: RetryPolicy = .default,
+        multipartConcurrency: Int = S3FinderConstants.defaultMultipartConcurrency,
+        multipartThresholdBytes: Int64 = S3FinderConstants.multipartThresholdBytes,
+        multipartPartSizeBytes: Int64 = S3FinderConstants.defaultMultipartPartSizeBytes
     ) {
         self.profile = profile
         self.signer = SigV4Signer(credentials: credentials, region: profile.region)
+        self.retryPolicy = retryPolicy
+        self.multipartConcurrency = max(1, multipartConcurrency)
+        self.multipartThresholdBytes = max(1, multipartThresholdBytes)
+        self.multipartPartSizeBytes = max(1, multipartPartSizeBytes)
         if let session {
             self.session = session
         } else {
@@ -45,9 +57,11 @@ public final class S3Client: S3ClientProtocol, Sendable {
     // MARK: - Bucket & Listing
 
     public func headBucket() async throws {
-        let request = try buildSignedRequest(method: "HEAD", key: nil)
-        let (_, response) = try await performDataRequest(request)
-        try validate(response: response, body: nil)
+        try await retryPolicy.execute {
+            let request = try self.buildSignedRequest(method: "HEAD", key: nil)
+            let (_, response) = try await self.performDataRequest(request)
+            try self.validate(response: response, body: nil)
+        }
     }
 
     public func listObjectsV2(
@@ -70,10 +84,13 @@ public final class S3Client: S3ClientProtocol, Sendable {
             query.append(("continuation-token", continuationToken))
         }
 
-        let request = try buildSignedRequest(method: "GET", key: nil, queryItems: query)
-        let (data, response) = try await performDataRequest(request)
-        try validate(response: response, body: data)
-        return try S3XMLParser.parseListObjectsV2(data)
+        let finalQuery = query
+        return try await retryPolicy.execute {
+            let request = try self.buildSignedRequest(method: "GET", key: nil, queryItems: finalQuery)
+            let (data, response) = try await self.performDataRequest(request)
+            try self.validate(response: response, body: data)
+            return try S3XMLParser.parseListObjectsV2(data)
+        }
     }
 
     /// Lists all keys recursively under a prefix (no delimiter).
@@ -96,10 +113,12 @@ public final class S3Client: S3ClientProtocol, Sendable {
     // MARK: - Object Metadata & Transfer (Disk-Streaming)
 
     public func headObject(key: String) async throws -> S3ObjectMetadata {
-        let request = try buildSignedRequest(method: "HEAD", key: key)
-        let (_, response) = try await performDataRequest(request)
-        try validate(response: response, body: nil)
-        return metadata(from: response)
+        try await retryPolicy.execute {
+            let request = try self.buildSignedRequest(method: "HEAD", key: key)
+            let (_, response) = try await self.performDataRequest(request)
+            try self.validate(response: response, body: nil)
+            return Self.metadata(from: response)
+        }
     }
 
     public func downloadObject(
@@ -107,12 +126,24 @@ public final class S3Client: S3ClientProtocol, Sendable {
         to destinationURL: URL,
         progress: Progress? = nil
     ) async throws -> S3ObjectMetadata {
+        try await retryPolicy.execute {
+            try await self.performDownload(key: key, to: destinationURL, progress: progress)
+        }
+    }
+
+    private func performDownload(
+        key: String,
+        to destinationURL: URL,
+        progress: Progress?
+    ) async throws -> S3ObjectMetadata {
         let request = try buildSignedRequest(method: "GET", key: key)
         let taskBox = TaskBox()
+        let observerBox = ObservationBox()
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let task = session.downloadTask(with: request) { tempURL, response, error in
+                    observerBox.clear()
                     if let error {
                         continuation.resume(throwing: Self.mapURLSessionError(error))
                         return
@@ -139,6 +170,7 @@ public final class S3Client: S3ClientProtocol, Sendable {
                         try fm.moveItem(at: tempURL, to: destinationURL)
                         let fileSize = (try? fm.attributesOfItem(atPath: destinationURL.path)[.size] as? Int64) ?? 0
                         let meta = Self.metadata(from: httpResponse, fallbackSize: fileSize)
+                        progress?.completedUnitCount = progress?.totalUnitCount ?? 100
                         continuation.resume(returning: meta)
                     } catch {
                         continuation.resume(throwing: S3Error.fileIOError(error.localizedDescription))
@@ -146,12 +178,16 @@ public final class S3Client: S3ClientProtocol, Sendable {
                 }
                 if let progress {
                     progress.totalUnitCount = max(progress.totalUnitCount, 100)
-                    progress.addChild(task.progress, withPendingUnitCount: progress.totalUnitCount)
+                    let total = progress.totalUnitCount
+                    observerBox.set(task.progress.observe(\.fractionCompleted, options: [.new]) { tp, _ in
+                        progress.completedUnitCount = Int64(Double(total) * tp.fractionCompleted)
+                    })
                 }
                 taskBox.set(task)
                 task.resume()
             }
         } onCancel: {
+            observerBox.clear()
             taskBox.cancel()
         }
     }
@@ -170,7 +206,7 @@ public final class S3Client: S3ClientProtocol, Sendable {
         }
         let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
 
-        if fileSize >= S3FinderConstants.multipartThresholdBytes {
+        if fileSize >= multipartThresholdBytes {
             return try await uploadObjectMultipart(
                 key: key,
                 from: fileURL,
@@ -180,28 +216,32 @@ public final class S3Client: S3ClientProtocol, Sendable {
             )
         }
 
-        return try await putSingleObject(
-            key: key,
-            from: fileURL,
-            fileSize: fileSize,
-            contentType: contentType,
-            progress: progress
-        )
+        return try await retryPolicy.execute {
+            try await self.putSingleObject(
+                key: key,
+                from: fileURL,
+                fileSize: fileSize,
+                contentType: contentType,
+                progress: progress
+            )
+        }
     }
 
     public func createFolderMarker(key: String) async throws {
         let folderKey = key.hasSuffix("/") ? key : key + "/"
-        let request = try buildSignedRequest(
-            method: "PUT",
-            key: folderKey,
-            headers: [
-                "Content-Length": "0",
-                "Content-Type": "application/x-directory"
-            ],
-            payloadHash: .empty
-        )
-        let (data, response) = try await performDataRequest(request)
-        try validate(response: response, body: data)
+        try await retryPolicy.execute {
+            let request = try self.buildSignedRequest(
+                method: "PUT",
+                key: folderKey,
+                headers: [
+                    "Content-Length": "0",
+                    "Content-Type": "application/x-directory"
+                ],
+                payloadHash: .empty
+            )
+            let (data, response) = try await self.performDataRequest(request)
+            try self.validate(response: response, body: data)
+        }
     }
 
     // MARK: - Copy & Delete
@@ -227,31 +267,35 @@ public final class S3Client: S3ClientProtocol, Sendable {
         }
 
         let copySource = "/\(SigV4Signer.uriEncode(profile.bucket, encodeSlash: true))/\(SigV4Signer.uriEncode(sourceKey, encodeSlash: false))"
-        let request = try buildSignedRequest(
-            method: "PUT",
-            key: destinationKey,
-            headers: ["x-amz-copy-source": copySource],
-            payloadHash: .empty
-        )
-        let (data, response) = try await performDataRequest(request)
-        try validate(response: response, body: data)
-        let copyETag = try? S3XMLParser.parseCopyPartResult(data)
-        let headerMeta = metadata(from: response, fallbackSize: effectiveSize)
-        return S3ObjectMetadata(
-            size: effectiveSize,
-            etag: copyETag ?? headerMeta.etag,
-            lastModified: headerMeta.lastModified ?? Date(),
-            contentType: headerMeta.contentType
-        )
+        return try await retryPolicy.execute {
+            let request = try self.buildSignedRequest(
+                method: "PUT",
+                key: destinationKey,
+                headers: ["x-amz-copy-source": copySource],
+                payloadHash: .empty
+            )
+            let (data, response) = try await self.performDataRequest(request)
+            try self.validate(response: response, body: data)
+            let copyETag = try? S3XMLParser.parseCopyPartResult(data)
+            let headerMeta = Self.metadata(from: response, fallbackSize: effectiveSize)
+            return S3ObjectMetadata(
+                size: effectiveSize,
+                etag: copyETag ?? headerMeta.etag,
+                lastModified: headerMeta.lastModified ?? Date(),
+                contentType: headerMeta.contentType
+            )
+        }
     }
 
     public func deleteObject(key: String) async throws {
-        let request = try buildSignedRequest(method: "DELETE", key: key)
-        let (data, response) = try await performDataRequest(request)
-        if response.statusCode == 404 {
-            return
+        try await retryPolicy.execute {
+            let request = try self.buildSignedRequest(method: "DELETE", key: key)
+            let (data, response) = try await self.performDataRequest(request)
+            if response.statusCode == 404 {
+                return
+            }
+            try self.validate(response: response, body: data)
         }
-        try validate(response: response, body: data)
     }
 
     public func deleteObjects(keys: [String]) async throws -> [S3DeleteFailure] {
@@ -265,21 +309,23 @@ public final class S3Client: S3ClientProtocol, Sendable {
             let batch = Array(keys[index..<end])
             let body = S3XMLParser.buildDeleteObjectsXML(keys: batch)
             let md5 = SigV4Signer.contentMD5Base64(body)
-            var request = try buildSignedRequest(
-                method: "POST",
-                key: nil,
-                queryItems: [("delete", "")],
-                headers: [
-                    "Content-Type": "application/xml",
-                    "Content-MD5": md5,
-                    "Content-Length": String(body.count)
-                ],
-                payloadHash: .data(body)
-            )
-            request.httpBody = body
-            let (data, response) = try await performDataRequest(request)
-            try validate(response: response, body: data)
-            let failures = try S3XMLParser.parseDeleteResult(data)
+            let failures = try await retryPolicy.execute {
+                var request = try self.buildSignedRequest(
+                    method: "POST",
+                    key: nil,
+                    queryItems: [("delete", "")],
+                    headers: [
+                        "Content-Type": "application/xml",
+                        "Content-MD5": md5,
+                        "Content-Length": String(body.count)
+                    ],
+                    payloadHash: .data(body)
+                )
+                request.httpBody = body
+                let (data, response) = try await self.performDataRequest(request)
+                try self.validate(response: response, body: data)
+                return try S3XMLParser.parseDeleteResult(data)
+            }
             allFailures.append(contentsOf: failures)
             index = end
         }
@@ -320,10 +366,12 @@ public final class S3Client: S3ClientProtocol, Sendable {
             payloadHash: payloadHash
         )
         let taskBox = TaskBox()
+        let observerBox = ObservationBox()
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let task = session.uploadTask(with: request, fromFile: fileURL) { data, response, error in
+                    observerBox.clear()
                     if let error {
                         continuation.resume(throwing: Self.mapURLSessionError(error))
                         return
@@ -337,18 +385,29 @@ public final class S3Client: S3ClientProtocol, Sendable {
                         return
                     }
                     let meta = Self.metadata(from: httpResponse, fallbackSize: fileSize)
+                    progress?.completedUnitCount = max(fileSize, 1)
                     continuation.resume(returning: meta)
                 }
                 if let progress {
                     progress.totalUnitCount = max(fileSize, 1)
-                    progress.addChild(task.progress, withPendingUnitCount: progress.totalUnitCount)
+                    let total = progress.totalUnitCount
+                    observerBox.set(task.progress.observe(\.fractionCompleted, options: [.new]) { tp, _ in
+                        progress.completedUnitCount = Int64(Double(total) * tp.fractionCompleted)
+                    })
                 }
                 taskBox.set(task)
                 task.resume()
             }
         } onCancel: {
+            observerBox.clear()
             taskBox.cancel()
         }
+    }
+
+    private struct PartSlice: Sendable {
+        let partNumber: Int
+        let offset: Int64
+        let length: Int64
     }
 
     private func uploadObjectMultipart(
@@ -358,49 +417,91 @@ public final class S3Client: S3ClientProtocol, Sendable {
         contentType: String?,
         progress: Progress?
     ) async throws -> S3ObjectMetadata {
-        let partSize = Self.choosePartSize(totalSize: fileSize)
+        let partSize = Self.choosePartSize(totalSize: fileSize, minimumPartSize: multipartPartSizeBytes)
         let uploadID = try await initiateMultipartUpload(key: key, contentType: contentType)
+
+        var slices: [PartSlice] = []
+        var offset: Int64 = 0
+        var partNumber = 1
+        while offset < fileSize {
+            let length = min(partSize, fileSize - offset)
+            slices.append(PartSlice(partNumber: partNumber, offset: offset, length: length))
+            offset += length
+            partNumber += 1
+        }
 
         progress?.totalUnitCount = max(fileSize, 1)
         var completedParts: [S3CompletedPart] = []
+        var uploadedBytes: Int64 = 0
 
         do {
-            let handle = try FileHandle(forReadingFrom: fileURL)
-            defer { try? handle.close() }
+            try await withThrowingTaskGroup(of: (S3CompletedPart, Int64).self) { group in
+                var nextIndex = 0
+                let limit = min(multipartConcurrency, slices.count)
 
-            var offset: Int64 = 0
-            var partNumber = 1
+                func enqueue(_ slice: PartSlice) {
+                    group.addTask {
+                        try Task.checkCancellation()
+                        let tempPartURL = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("s3finder-part-\(UUID().uuidString)")
+                        defer { try? FileManager.default.removeItem(at: tempPartURL) }
+                        try Self.writeSlice(from: fileURL, offset: slice.offset, length: slice.length, to: tempPartURL)
 
-            while offset < fileSize {
-                try Task.checkCancellation()
-                let length = Int(min(partSize, fileSize - offset))
-                try handle.seek(toOffset: UInt64(offset))
-                let chunkData = try handle.read(upToCount: length) ?? Data()
+                        let etag = try await self.retryPolicy.execute {
+                            try await self.uploadPart(
+                                key: key,
+                                uploadID: uploadID,
+                                partNumber: slice.partNumber,
+                                fileURL: tempPartURL,
+                                byteCount: slice.length
+                            )
+                        }
+                        return (S3CompletedPart(partNumber: slice.partNumber, etag: etag), slice.length)
+                    }
+                }
 
-                let tempPartURL = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("s3finder-part-\(UUID().uuidString)")
-                try chunkData.write(to: tempPartURL, options: .atomic)
-                defer { try? FileManager.default.removeItem(at: tempPartURL) }
+                while nextIndex < limit {
+                    enqueue(slices[nextIndex])
+                    nextIndex += 1
+                }
 
-                let etag = try await uploadPart(
-                    key: key,
-                    uploadID: uploadID,
-                    partNumber: partNumber,
-                    fileURL: tempPartURL,
-                    byteCount: Int64(chunkData.count)
-                )
-                completedParts.append(S3CompletedPart(partNumber: partNumber, etag: etag))
-
-                offset += Int64(chunkData.count)
-                partNumber += 1
-                progress?.completedUnitCount = offset
+                while let (part, bytes) = try await group.next() {
+                    completedParts.append(part)
+                    uploadedBytes += bytes
+                    progress?.completedUnitCount = uploadedBytes
+                    if nextIndex < slices.count {
+                        enqueue(slices[nextIndex])
+                        nextIndex += 1
+                    }
+                }
             }
 
+            completedParts.sort { $0.partNumber < $1.partNumber }
             let finalETag = try await completeMultipartUpload(key: key, uploadID: uploadID, parts: completedParts)
             return S3ObjectMetadata(size: fileSize, etag: finalETag, lastModified: Date(), contentType: contentType)
         } catch {
             try? await abortMultipartUpload(key: key, uploadID: uploadID)
             throw error
+        }
+    }
+
+    /// Streams a byte range from `sourceURL` to `destinationURL` in 1 MiB chunks to keep RAM low.
+    private static func writeSlice(from sourceURL: URL, offset: Int64, length: Int64, to destinationURL: URL) throws {
+        let reader = try FileHandle(forReadingFrom: sourceURL)
+        defer { try? reader.close() }
+        try reader.seek(toOffset: UInt64(offset))
+
+        FileManager.default.createFile(atPath: destinationURL.path, contents: nil)
+        let writer = try FileHandle(forWritingTo: destinationURL)
+        defer { try? writer.close() }
+
+        let bufferSize = 1024 * 1024 // 1 MiB
+        var remaining = length
+        while remaining > 0 {
+            let chunkLen = Int(min(Int64(bufferSize), remaining))
+            guard let chunk = try reader.read(upToCount: chunkLen), !chunk.isEmpty else { break }
+            try writer.write(contentsOf: chunk)
+            remaining -= Int64(chunk.count)
         }
     }
 
@@ -454,16 +555,19 @@ public final class S3Client: S3ClientProtocol, Sendable {
         if let contentType, !contentType.isEmpty {
             headers["Content-Type"] = contentType
         }
-        let request = try buildSignedRequest(
-            method: "POST",
-            key: key,
-            queryItems: [("uploads", "")],
-            headers: headers,
-            payloadHash: .empty
-        )
-        let (data, response) = try await performDataRequest(request)
-        try validate(response: response, body: data)
-        return try S3XMLParser.parseInitiateMultipartUpload(data)
+        let finalHeaders = headers
+        return try await retryPolicy.execute {
+            let request = try self.buildSignedRequest(
+                method: "POST",
+                key: key,
+                queryItems: [("uploads", "")],
+                headers: finalHeaders,
+                payloadHash: .empty
+            )
+            let (data, response) = try await self.performDataRequest(request)
+            try self.validate(response: response, body: data)
+            return try S3XMLParser.parseInitiateMultipartUpload(data)
+        }
     }
 
     private func uploadPart(
@@ -520,20 +624,22 @@ public final class S3Client: S3ClientProtocol, Sendable {
         parts: [S3CompletedPart]
     ) async throws -> String? {
         let body = S3XMLParser.buildCompleteMultipartUploadXML(parts: parts)
-        var request = try buildSignedRequest(
-            method: "POST",
-            key: key,
-            queryItems: [("uploadId", uploadID)],
-            headers: [
-                "Content-Type": "application/xml",
-                "Content-Length": String(body.count)
-            ],
-            payloadHash: .data(body)
-        )
-        request.httpBody = body
-        let (data, response) = try await performDataRequest(request)
-        try validate(response: response, body: data)
-        return try? S3XMLParser.parseCopyPartResult(data)
+        return try await retryPolicy.execute {
+            var request = try self.buildSignedRequest(
+                method: "POST",
+                key: key,
+                queryItems: [("uploadId", uploadID)],
+                headers: [
+                    "Content-Type": "application/xml",
+                    "Content-Length": String(body.count)
+                ],
+                payloadHash: .data(body)
+            )
+            request.httpBody = body
+            let (data, response) = try await self.performDataRequest(request)
+            try self.validate(response: response, body: data)
+            return try? S3XMLParser.parseCopyPartResult(data)
+        }
     }
 
     private func abortMultipartUpload(key: String, uploadID: String) async throws {
@@ -719,6 +825,25 @@ private final class TaskBox: @unchecked Sendable {
         lock.withLock {
             isCancelled = true
             task?.cancel()
+        }
+    }
+}
+
+private final class ObservationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var observation: NSKeyValueObservation?
+
+    func set(_ observation: NSKeyValueObservation) {
+        lock.withLock {
+            self.observation?.invalidate()
+            self.observation = observation
+        }
+    }
+
+    func clear() {
+        lock.withLock {
+            self.observation?.invalidate()
+            self.observation = nil
         }
     }
 }

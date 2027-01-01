@@ -21,10 +21,13 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     }
 
     /// S3 can't push changes, so ask the system to re-run the working set enumerator periodically.
+    /// Set `pollIntervalSeconds = 0` on a profile to disable periodic polling (manual refresh only).
     private func startPolling() {
         guard case .success(let context) = setup else { return }
+        let interval = context.profile.pollIntervalSeconds
+        guard interval > 0 else { return }
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-        timer.schedule(deadline: .now() + 60, repeating: 60)
+        timer.schedule(deadline: .now() + .seconds(interval), repeating: .seconds(interval))
         timer.setEventHandler { context.signalWorkingSet() }
         timer.resume()
         pollTimer = timer

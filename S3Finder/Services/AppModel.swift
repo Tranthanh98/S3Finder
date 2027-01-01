@@ -80,7 +80,19 @@ final class AppModel {
     }
 
     func testConnection(_ profile: S3Profile, credentials: S3Credentials) async throws {
-        let client = S3Client(profile: profile, credentials: credentials)
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 20
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+
+        let client = S3Client(
+            profile: profile,
+            credentials: credentials,
+            session: session,
+            retryPolicy: .none
+        )
         try await client.headBucket()
     }
 }

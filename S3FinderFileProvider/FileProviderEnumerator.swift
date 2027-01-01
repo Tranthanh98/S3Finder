@@ -19,6 +19,30 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator {
         let folderID = folderID
         Task {
             do {
+                let cachedSnapshot: (children: [ItemRecord], anchor: Int64)? = try context.store.transaction { tx in
+                    guard let folder = try tx.item(id: folderID), !folder.isDeleted, folder.isFolder else {
+                        throw S3Error.notFound("folder \(folderID)")
+                    }
+                    guard try tx.lastSyncedAt(folderID: folderID) != nil else { return nil }
+                    return (try tx.activeChildren(of: folderID), try tx.currentAnchor())
+                }
+
+                if let snapshot = cachedSnapshot {
+                    // Stale-while-revalidate: serve cached SQLite items immediately so Finder opens instantly,
+                    // then reconcile with S3 in the background and signal workingSet if anything changed.
+                    observer.didEnumerate(snapshot.children.map { context.item(for: $0) })
+                    observer.finishEnumerating(upTo: nil)
+
+                    let anchorBefore = snapshot.anchor
+                    Task.detached(priority: .utility) {
+                        _ = try? await context.reconciler.reconcile(folderID: folderID, force: false)
+                        if let anchorAfter = try? context.store.currentAnchor(), anchorAfter != anchorBefore {
+                            context.signalWorkingSet()
+                        }
+                    }
+                    return
+                }
+
                 let anchorBefore = try context.store.currentAnchor()
                 let children = try await context.reconciler.reconcile(folderID: folderID, force: true)
                 observer.didEnumerate(children.map { context.item(for: $0) })

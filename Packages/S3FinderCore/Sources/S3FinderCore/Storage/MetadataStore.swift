@@ -363,13 +363,23 @@ public final class MetadataTransaction {
         guard let rec = try item(id: id), !rec.isDeleted, !rec.isRoot else { return }
         let anchor = try stampAnchor()
         if rec.isFolder {
+            let prefixLen = Int64(rec.s3Key.unicodeScalars.count)
+            try db.execute("""
+                DELETE FROM folder_sync_state WHERE folder_id IN (
+                    SELECT item_id FROM items
+                    WHERE is_deleted = 0 AND item_id != ? AND substr(s3_key, 1, ?) = ?
+                )
+                """,
+                [.text(id), .int(prefixLen), .text(rec.s3Key)]
+            )
             try db.execute("""
                 UPDATE items SET is_deleted = 1, updated_anchor = ?
                 WHERE is_deleted = 0 AND item_id != ? AND substr(s3_key, 1, ?) = ?
                 """,
-                [.int(anchor), .text(id), .int(Int64(rec.s3Key.unicodeScalars.count)), .text(rec.s3Key)]
+                [.int(anchor), .text(id), .int(prefixLen), .text(rec.s3Key)]
             )
         }
+        try db.execute("DELETE FROM folder_sync_state WHERE folder_id = ?", [.text(id)])
         try db.execute(
             "UPDATE items SET is_deleted = 1, updated_anchor = ? WHERE item_id = ?",
             [.int(anchor), .text(id)]

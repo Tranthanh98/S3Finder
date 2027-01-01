@@ -8,6 +8,7 @@ final class MockS3Client: S3ClientProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var objects: [String: S3ObjectEntry] = [:]
     var pageSize = 1000
+    var onList: (@Sendable () -> Void)?
     private(set) var listCalls = 0
 
     init(profile: S3Profile) { self.profile = profile }
@@ -25,6 +26,7 @@ final class MockS3Client: S3ClientProtocol, @unchecked Sendable {
             listCalls += 1
             return objects.values.filter { $0.key.hasPrefix(prefix) }.sorted { $0.key < $1.key }
         }
+        onList?()
         var files: [S3ObjectEntry] = []
         var prefixes: [String] = []
         for entry in snapshot {
@@ -160,5 +162,25 @@ final class FolderReconcilerTests: XCTestCase {
 
         let children = try await rec.reconcile(folderID: root)
         XCTAssertEqual(children.map(\.itemID), [created.itemID])
+    }
+
+    func testStaleListingDoesNotClobberConcurrentLocalCreate() async throws {
+        let client = MockS3Client(profile: makeProfile())
+        client.put("existing.txt")
+        let store = try MetadataStore(path: nil)
+        let rec = FolderReconciler(store: store, client: client)
+
+        // Seed initial state.
+        _ = try await rec.reconcile(folderID: root)
+
+        // Simulate user creating "new.txt" while a background listObjectsV2 is in flight
+        // (so the listing snapshot only contains "existing.txt").
+        client.onList = {
+            _ = try? store.createItem(parentID: S3FinderConstants.rootContainerIdentifier, name: "new.txt", isFolder: false)
+        }
+
+        let after = try await rec.reconcile(folderID: root, force: true)
+        XCTAssertEqual(Set(after.map(\.name)), ["existing.txt", "new.txt"])
+        XCTAssertNotNil(try store.activeItem(forKey: "new.txt"))
     }
 }

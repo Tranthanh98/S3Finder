@@ -82,6 +82,20 @@ final class MetadataStoreTests: XCTestCase {
         XCTAssertEqual(try store.item(id: f.itemID)?.size, 9)
     }
 
+    func testDeleteClearsFolderSyncStateForFolderAndDescendants() throws {
+        let store = try MetadataStore(path: nil)
+        let dir = try store.createItem(parentID: root, name: "dir", isFolder: true)
+        let sub = try store.createItem(parentID: dir.itemID, name: "sub", isFolder: true)
+        try store.markSynced(folderID: dir.itemID)
+        try store.markSynced(folderID: sub.itemID)
+        XCTAssertNotNil(try store.lastSyncedAt(folderID: dir.itemID))
+        XCTAssertNotNil(try store.lastSyncedAt(folderID: sub.itemID))
+
+        try store.deleteItem(id: dir.itemID)
+        XCTAssertNil(try store.lastSyncedAt(folderID: dir.itemID))
+        XCTAssertNil(try store.lastSyncedAt(folderID: sub.itemID))
+    }
+
     func testPersistsToDisk() throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("s3finder-\(UUID().uuidString)/db.sqlite")

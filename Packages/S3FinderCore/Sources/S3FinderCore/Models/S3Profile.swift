@@ -11,6 +11,8 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
     public var addressingStyle: S3AddressingStyle
     public var isReadOnly: Bool
     public var isEnabled: Bool
+    /// Background refresh interval in seconds (`0` disables periodic polling).
+    public var pollIntervalSeconds: Int
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -25,6 +27,7 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
         addressingStyle: S3AddressingStyle? = nil,
         isReadOnly: Bool = false,
         isEnabled: Bool = true,
+        pollIntervalSeconds: Int = S3FinderConstants.defaultPollIntervalSeconds,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -38,8 +41,32 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
         self.addressingStyle = addressingStyle ?? provider.defaultAddressingStyle
         self.isReadOnly = isReadOnly
         self.isEnabled = isEnabled
+        self.pollIntervalSeconds = max(0, pollIntervalSeconds)
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, displayName, provider, endpointURL, region, bucket, rootPrefix
+        case addressingStyle, isReadOnly, isEnabled, pollIntervalSeconds, createdAt, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        provider = try c.decode(S3Provider.self, forKey: .provider)
+        endpointURL = try c.decode(URL.self, forKey: .endpointURL)
+        region = try c.decode(String.self, forKey: .region)
+        bucket = try c.decode(String.self, forKey: .bucket)
+        rootPrefix = try c.decode(String.self, forKey: .rootPrefix)
+        addressingStyle = try c.decode(S3AddressingStyle.self, forKey: .addressingStyle)
+        isReadOnly = try c.decode(Bool.self, forKey: .isReadOnly)
+        isEnabled = try c.decode(Bool.self, forKey: .isEnabled)
+        pollIntervalSeconds = max(0, try c.decodeIfPresent(Int.self, forKey: .pollIntervalSeconds)
+            ?? S3FinderConstants.defaultPollIntervalSeconds)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
     }
 
     /// Stable domain identifier string for NSFileProviderDomain.

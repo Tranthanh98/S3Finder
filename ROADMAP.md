@@ -20,13 +20,13 @@ Lộ trình phát triển **S3Finder** — ứng dụng macOS native gắn bucke
 
 ## Kế hoạch cải thiện dần
 
-### Phase 4 — Performance & Caching (Ưu tiên cao)
+### Phase 4 — Performance & Caching (Đã hoàn thành)
 Mục tiêu: cảm giác duyệt Finder mượt như ổ local, upload/download file lớn nhanh và bền bỉ khi mạng chập chờn.
 
-- [ ] **Stale-while-revalidate cho `FolderEnumerator`**: Khi folder đã có trong SQLite, trả ngay danh sách từ cache để Finder mở tức thì, đồng thời chạy `ListObjectsV2` ngầm và báo `workingSet` nếu có thay đổi.
-- [ ] **Parallel Multipart Upload**: Upload song song 4–6 part (thay vì tuần tự từng part 16 MB) kèm giới hạn RAM chặt trong sandbox của extension.
-- [ ] **Retry & Exponential Backoff**: Tự động thử lại cho các lỗi tạm thời (timeout, 429, 500/503, rớt mạng ngắn) cho cả upload/download/listing.
-- [ ] **Cấu hình cache & polling**: Cho phép tùy chỉnh chu kỳ refresh nền (hoặc tắt polling cho bucket ít đổi để tiết kiệm Class C API calls trên B2/AWS).
+- [x] **Stale-while-revalidate cho `FolderEnumerator`**: Khi folder đã có trong SQLite, trả ngay danh sách từ cache để Finder mở tức thì, đồng thời chạy `ListObjectsV2` ngầm và báo `workingSet` nếu có thay đổi.
+- [x] **Parallel Multipart Upload**: Upload song song 4 part (stream slice 1 MiB ra file tạm để giữ RAM thấp trong sandbox của extension), tự sắp xếp part theo thứ tự tăng dần khi complete.
+- [x] **Retry & Exponential Backoff**: Tự động thử lại cho các lỗi tạm thời (timeout, 408, 429/SlowDown, 5xx, rớt mạng ngắn) với jitter cho toàn bộ thao tác S3.
+- [x] **Cấu hình cache & polling**: Cho phép tùy chỉnh chu kỳ refresh nền (`Manual only` / 30s / 1m / 5m / 15m) theo từng bucket để tiết kiệm Class C API calls trên B2/AWS.
 
 ### Phase 5 — UX & Finder Integration
 Mục tiêu: trải nghiệm hằng ngày tiện lợi như Mountain Duck.
