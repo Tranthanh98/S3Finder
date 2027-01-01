@@ -6,13 +6,15 @@ import UniformTypeIdentifiers
 final class FileProviderItem: NSObject, NSFileProviderItem {
     private let record: ItemRecord
     private let readOnly: Bool
+    private let isMultiBucket: Bool
     private let hasPublicURL: Bool
     private let displayName: String
 
     init(record: ItemRecord, profile: S3Profile, rootName: String) {
         self.record = record
         self.readOnly = profile.isReadOnly
-        self.hasPublicURL = profile.publicBaseURL != nil
+        self.isMultiBucket = profile.isMultiBucket
+        self.hasPublicURL = !profile.isMultiBucket && profile.publicBaseURL != nil
         self.displayName = record.isRoot ? rootName : record.name
     }
 
@@ -36,7 +38,16 @@ final class FileProviderItem: NSObject, NSFileProviderItem {
         if readOnly {
             return record.isFolder ? [.allowsReading, .allowsContentEnumerating] : [.allowsReading]
         }
-        if record.isRoot { return [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems] }
+        if record.isRoot {
+            return isMultiBucket
+                ? [.allowsReading, .allowsContentEnumerating]
+                : [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems]
+        }
+        // Top-level bucket folders in All-Buckets mode can be browsed and written into,
+        // but cannot be renamed, moved, or deleted from Finder.
+        if isMultiBucket && record.parentID == S3FinderConstants.rootContainerIdentifier && record.isFolder {
+            return [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems]
+        }
         var caps: NSFileProviderItemCapabilities = [.allowsReading, .allowsRenaming, .allowsReparenting, .allowsDeleting]
         if record.isFolder {
             caps.formUnion([.allowsContentEnumerating, .allowsAddingSubItems])

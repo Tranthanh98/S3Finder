@@ -45,27 +45,94 @@ public struct FolderReconciler: Sendable {
         let snapshotAnchor = try store.currentAnchor()
 
         let profile = client.profile
-        let fullPrefix = profile.fullS3Key(forRelativeKey: folder.s3Key)
+
+        // Multi-bucket account mode: root folder lists all buckets (`GET /`) as top-level folders.
+        if profile.isMultiBucket && folder.isRoot {
+            let buckets = try await client.listBuckets()
+            return try store.transaction { tx in
+                guard let currentFolder = try tx.item(id: folderID), !currentFolder.isDeleted, currentFolder.isFolder else {
+                    throw S3Error.notFound("folder \(folderID)")
+                }
+                if try tx.currentAnchor() != snapshotAnchor {
+                    return try tx.activeChildren(of: folderID)
+                }
+
+                var seen = Set<String>()
+                for bucket in buckets {
+                    let key = bucket.name.hasSuffix("/") ? bucket.name : bucket.name + "/"
+                    seen.insert(key)
+                    if var rec = try tx.activeItem(forKey: key) {
+                        var dirty = false
+                        if rec.mtime != bucket.creationDate { rec.mtime = bucket.creationDate; dirty = true }
+                        if rec.parentID != folderID { rec.parentID = folderID; rec.metadataVersion += 1; dirty = true }
+                        if dirty { try tx.update(rec) }
+                    } else {
+                        try tx.insert(ItemRecord(
+                            parentID: folderID,
+                            s3Key: key,
+                            name: bucket.name,
+                            isFolder: true,
+                            isImplicitFolder: false,
+                            mtime: bucket.creationDate
+                        ))
+                    }
+                }
+                for child in try tx.activeChildren(of: folderID) where !seen.contains(child.s3Key) {
+                    try tx.markDeleted(id: child.itemID)
+                }
+                try tx.markSynced(folderID: folderID, at: now)
+                return try tx.activeChildren(of: folderID)
+            }
+        }
+
+        let activeClient: any S3ClientProtocol
+        let fullPrefix: String
+        let bucketPrefixToReattach: String?
+        if profile.isMultiBucket {
+            guard let split = S3Profile.splitMultiBucketKey(folder.s3Key) else {
+                throw S3Error.invalidConfiguration("Invalid multi-bucket folder key: \(folder.s3Key)")
+            }
+            activeClient = client.client(forBucket: split.bucket)
+            fullPrefix = split.objectKey
+            bucketPrefixToReattach = split.bucket + "/"
+        } else {
+            activeClient = client
+            fullPrefix = profile.fullS3Key(forRelativeKey: folder.s3Key)
+            bucketPrefixToReattach = nil
+        }
 
         var files: [ListedFile] = []
         var folderKeys: [String] = []
         var token: String?
         repeat {
-            let page = try await client.listObjectsV2(
+            let page = try await activeClient.listObjectsV2(
                 prefix: fullPrefix,
                 delimiter: "/",
                 continuationToken: token,
                 maxKeys: S3FinderConstants.defaultMaxKeys
             )
             for object in page.objects {
-                guard let rel = profile.relativeKey(fromFullS3Key: object.key) else { continue }
+                let rel: String
+                if let bucketPrefix = bucketPrefixToReattach {
+                    rel = bucketPrefix + object.key
+                } else {
+                    guard let stripped = profile.relativeKey(fromFullS3Key: object.key) else { continue }
+                    rel = stripped
+                }
                 // Folder's own marker object (or stray nested markers) are not children.
                 if rel == folder.s3Key || rel.hasSuffix("/") { continue }
                 if ExclusionFilter.isExcluded(name: PathMapper.name(ofKey: rel)) { continue }
                 files.append(ListedFile(key: rel, size: object.size, etag: object.etag, mtime: object.lastModified, storageClass: object.storageClass))
             }
             for prefix in page.commonPrefixes {
-                guard let rel = profile.relativeKey(fromFullS3Key: prefix), rel != folder.s3Key else { continue }
+                let rel: String
+                if let bucketPrefix = bucketPrefixToReattach {
+                    rel = bucketPrefix + prefix
+                } else {
+                    guard let stripped = profile.relativeKey(fromFullS3Key: prefix) else { continue }
+                    rel = stripped
+                }
+                if rel == folder.s3Key { continue }
                 if ExclusionFilter.isExcluded(name: PathMapper.name(ofKey: rel)) { continue }
                 folderKeys.append(rel)
             }

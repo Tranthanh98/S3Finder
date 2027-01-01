@@ -12,6 +12,7 @@ enum SidebarDestination: Hashable {
 struct VersionHistoryRequest: Identifiable, Hashable {
     let id = UUID()
     let profileID: UUID
+    let bucketOverride: String?
     let initialPrefix: String
 }
 
@@ -64,12 +65,34 @@ final class AppModel {
     func save(_ profile: S3Profile, credentials: S3Credentials, isNew: Bool = false) async throws {
         var profile = profile
         profile.updatedAt = Date()
+        let previous = profiles.first(where: { $0.id == profile.id })
+        let namespaceChanged = previous.map {
+            $0.bucket != profile.bucket
+                || $0.normalizedRootPrefix != profile.normalizedRootPrefix
+                || $0.endpointURL != profile.endpointURL
+        } ?? false
+        let wasMounted = isMounted(profile)
+
+        // If switching between single-bucket <-> all-buckets or changing bucket/prefix/endpoint,
+        // unmount first so the extension releases its SQLite WAL handles before deleting stale cache files.
+        if namespaceChanged {
+            if wasMounted {
+                try? await domains.unmount(profile)
+            }
+            removeDomainCacheFiles(forDomainID: profile.domainIdentifier)
+        }
+
         try credentialsStore.save(credentials, for: profile.id)
         profiles = try profileStore.upsert(profile)
+
         if isNew && profile.isEnabled {
             try? await domains.mount(profile)
-        } else if isMounted(profile) {
-            try await domains.remount(profile)
+        } else if wasMounted {
+            if namespaceChanged {
+                try await domains.mount(profile)
+            } else {
+                try await domains.remount(profile)
+            }
         }
         mountedIDs = await domains.mountedDomainIdentifiers()
     }
@@ -79,8 +102,7 @@ final class AppModel {
             if isMounted(profile) { try await domains.unmount(profile) }
             try credentialsStore.delete(for: profile.id)
             profiles = try profileStore.delete(profileID: profile.id)
-            try? FileManager.default.removeItem(at: profileStore.paths.databaseURL(forDomainID: profile.domainIdentifier))
-            try? FileManager.default.removeItem(at: profileStore.paths.thumbnailCacheDirectoryURL(forDomainID: profile.domainIdentifier))
+            removeDomainCacheFiles(forDomainID: profile.domainIdentifier)
             if let activityStore = try? ActivityStore(url: profileStore.paths.activityDatabaseURL) {
                 try? activityStore.deleteAll(forDomainID: profile.domainIdentifier)
             }
@@ -91,6 +113,15 @@ final class AppModel {
             errorMessage = error.localizedDescription
         }
         mountedIDs = await domains.mountedDomainIdentifiers()
+    }
+
+    private func removeDomainCacheFiles(forDomainID domainID: String) {
+        let fm = FileManager.default
+        let dbURL = profileStore.paths.databaseURL(forDomainID: domainID)
+        for suffix in ["", "-wal", "-shm"] {
+            try? fm.removeItem(atPath: dbURL.path + suffix)
+        }
+        try? fm.removeItem(at: profileStore.paths.thumbnailCacheDirectoryURL(forDomainID: domainID))
     }
 
     func thumbnailCacheTotalBytes() -> Int64 {
@@ -155,7 +186,28 @@ final class AppModel {
             session: session,
             retryPolicy: .none
         )
-        try await client.headBucket()
+        if profile.isMultiBucket {
+            _ = try await client.listBuckets()
+        } else {
+            try await client.headBucket()
+        }
+    }
+
+    func fetchBuckets(_ profile: S3Profile, credentials: S3Credentials) async throws -> [S3BucketSummary] {
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 20
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+
+        let client = S3Client(
+            profile: profile,
+            credentials: credentials,
+            session: session,
+            retryPolicy: .none
+        )
+        return try await client.listBuckets()
     }
 
     func makeClient(for profile: S3Profile) throws -> S3Client {
@@ -165,9 +217,13 @@ final class AppModel {
         return S3Client(profile: profile, credentials: creds)
     }
 
-    func openVersionHistory(for profile: S3Profile, prefix: String = "") {
+    func openVersionHistory(for profile: S3Profile, bucketOverride: String? = nil, prefix: String = "") {
         selectedDestination = .bucket(profile.id)
-        versionHistoryRequest = VersionHistoryRequest(profileID: profile.id, initialPrefix: prefix)
+        versionHistoryRequest = VersionHistoryRequest(
+            profileID: profile.id,
+            bucketOverride: bucketOverride,
+            initialPrefix: prefix
+        )
     }
 
     func handleIncomingURL(_ url: URL) {
@@ -182,14 +238,27 @@ final class AppModel {
         )
         guard let domainID = query["domain"], !domainID.isEmpty else { return }
         let fullKey = query["key"] ?? ""
+        let rawBucket = query["bucket"]?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         Task {
             if profiles.isEmpty {
                 await reload()
             }
             guard let profile = profiles.first(where: { $0.domainIdentifier == domainID }) else { return }
-            let relative = profile.relativeKey(fromFullS3Key: fullKey) ?? fullKey
-            openVersionHistory(for: profile, prefix: relative)
+
+            let effectiveOverride: String?
+            if profile.isMultiBucket {
+                // Multi-bucket profiles require a strictly validated bucket name (blocks SSRF / host injection).
+                guard let candidate = rawBucket, S3Profile.isValidBucketName(candidate) else { return }
+                effectiveOverride = candidate
+            } else {
+                // Single-bucket profiles ignore external `bucket` overrides to preserve bucket & rootPrefix isolation.
+                effectiveOverride = nil
+            }
+
+            let scoped = effectiveOverride.map { profile.scopedToBucket($0) } ?? profile
+            let relative = scoped.relativeKey(fromFullS3Key: fullKey) ?? fullKey
+            openVersionHistory(for: profile, bucketOverride: effectiveOverride, prefix: relative)
         }
     }
 }

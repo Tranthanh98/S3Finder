@@ -356,4 +356,87 @@ final class Phase6CoreTests: XCTestCase {
         XCTAssertTrue(query.contains("restore"))
         XCTAssertTrue(query.contains("versionId=ver-42"))
     }
+
+    func testListBucketsAndMultiBucketFolderReconciler() async throws {
+        XCTAssertEqual(S3Profile.splitMultiBucketKey("photos/")?.bucket, "photos")
+        XCTAssertEqual(S3Profile.splitMultiBucketKey("photos/")?.objectKey, "")
+        XCTAssertEqual(S3Profile.splitMultiBucketKey("photos/2026/a.jpg")?.bucket, "photos")
+        XCTAssertEqual(S3Profile.splitMultiBucketKey("photos/2026/a.jpg")?.objectKey, "2026/a.jpg")
+        XCTAssertNil(S3Profile.splitMultiBucketKey(""))
+
+        let listBucketsXML = """
+        <ListAllMyBucketsResult>
+            <Buckets>
+                <Bucket><Name>photos</Name><CreationDate>2025-01-01T00:00:00.000Z</CreationDate></Bucket>
+                <Bucket><Name>backups</Name><CreationDate>2025-06-01T00:00:00.000Z</CreationDate></Bucket>
+            </Buckets>
+        </ListAllMyBucketsResult>
+        """
+        let listPhotosXML = """
+        <ListBucketResult><IsTruncated>false</IsTruncated>
+            <Contents><Key>cat.jpg</Key><Size>1234</Size><ETag>"e1"</ETag></Contents>
+            <CommonPrefixes><Prefix>2026/</Prefix></CommonPrefixes>
+        </ListBucketResult>
+        """
+
+        StubURLProtocol.handler = { req in
+            if req.url?.path == "/" {
+                return (200, [:], Data(listBucketsXML.utf8))
+            }
+            if req.url?.path == "/photos" {
+                return (200, [:], Data(listPhotosXML.utf8))
+            }
+            return (404, [:], Data())
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubURLProtocol.self]
+        let accountProfile = S3Profile(
+            displayName: "All B2",
+            provider: .backblazeB2,
+            endpointURL: URL(string: "https://s3.us-west-004.backblazeb2.com")!,
+            bucket: "",
+            addressingStyle: .pathStyle
+        )
+        XCTAssertTrue(accountProfile.isMultiBucket)
+
+        let client = S3Client(
+            profile: accountProfile,
+            credentials: S3Credentials(accessKeyId: "AK", secretAccessKey: "SK"),
+            session: URLSession(configuration: config),
+            retryPolicy: .none
+        )
+        let store = try MetadataStore(path: nil)
+        let reconciler = FolderReconciler(store: store, client: client)
+
+        // Root lists buckets as top-level folders
+        let rootChildren = try await reconciler.reconcile(folderID: S3FinderConstants.rootContainerIdentifier, force: true)
+        XCTAssertEqual(rootChildren.map(\.name), ["backups", "photos"])
+        XCTAssertTrue(rootChildren.allSatisfy(\.isFolder))
+        let photosFolder = try XCTUnwrap(rootChildren.first { $0.name == "photos" })
+        XCTAssertEqual(photosFolder.s3Key, "photos/")
+
+        // Opening `photos/` lists objects inside bucket `photos` prefixed with `photos/`
+        let photosChildren = try await reconciler.reconcile(folderID: photosFolder.itemID, force: true)
+        XCTAssertEqual(photosChildren.map(\.s3Key), ["photos/2026/", "photos/cat.jpg"])
+    }
+
+    func testIsValidBucketName() {
+        XCTAssertTrue(S3Profile.isValidBucketName("my-bucket-1"))
+        XCTAssertTrue(S3Profile.isValidBucketName("a.b.c"))
+        XCTAssertTrue(S3Profile.isValidBucketName("Bucket_01"))
+
+        XCTAssertFalse(S3Profile.isValidBucketName(""))
+        XCTAssertFalse(S3Profile.isValidBucketName("ab"))
+        XCTAssertFalse(S3Profile.isValidBucketName(String(repeating: "a", count: 64)))
+        XCTAssertFalse(S3Profile.isValidBucketName("-leading"))
+        XCTAssertFalse(S3Profile.isValidBucketName("trailing-"))
+        XCTAssertFalse(S3Profile.isValidBucketName("a..b"))
+        XCTAssertFalse(S3Profile.isValidBucketName("attacker.example.com/"))
+        XCTAssertFalse(S3Profile.isValidBucketName("user@host"))
+        XCTAssertFalse(S3Profile.isValidBucketName("host:8080"))
+        XCTAssertFalse(S3Profile.isValidBucketName("has space"))
+        XCTAssertFalse(S3Profile.isValidBucketName("foo?bar=1"))
+        XCTAssertFalse(S3Profile.isValidBucketName("foo#frag"))
+    }
 }

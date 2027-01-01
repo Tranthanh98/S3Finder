@@ -11,6 +11,13 @@ public struct S3ErrorResponse: Equatable, Sendable {
 }
 
 public enum S3XMLParser {
+    public static func parseListBuckets(_ data: Data) throws -> [S3BucketSummary] {
+        guard !data.isEmpty else { return [] }
+        let delegate = ListBucketsDelegate()
+        try parse(data: data, delegate: delegate)
+        return delegate.buckets
+    }
+
     public static func parseListObjectsV2(_ data: Data) throws -> S3ListResult {
         let delegate = ListObjectsV2Delegate()
         try parse(data: data, delegate: delegate)
@@ -160,6 +167,46 @@ public enum S3XMLParser {
 }
 
 // MARK: - XMLParser Delegates
+
+private final class ListBucketsDelegate: NSObject, XMLParserDelegate {
+    var buckets: [S3BucketSummary] = []
+    private var stack: [String] = []
+    private var currentText = ""
+    private var bucketName: String?
+    private var creationDate: Date?
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        stack.append(elementName)
+        currentText = ""
+        if elementName == "Bucket" {
+            bucketName = nil
+            creationDate = nil
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        currentText += string
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        let parent = stack.count >= 2 ? stack[stack.count - 2] : nil
+        switch (parent, elementName) {
+        case ("Bucket", "Name"):
+            let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { bucketName = trimmed }
+        case ("Bucket", "CreationDate"):
+            creationDate = S3XMLParser.parseISO8601Date(currentText)
+        case (_, "Bucket"):
+            if let name = bucketName {
+                buckets.append(S3BucketSummary(name: name, creationDate: creationDate))
+            }
+        default:
+            break
+        }
+        _ = stack.popLast()
+        currentText = ""
+    }
+}
 
 private final class ListObjectsV2Delegate: NSObject, XMLParserDelegate {
     var objects: [S3ObjectEntry] = []

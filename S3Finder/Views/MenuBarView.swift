@@ -274,7 +274,7 @@ private struct MenuBarBucketRow: View {
                         Text(profile.displayName)
                             .font(.subheadline.weight(.medium))
                             .lineLimit(1)
-                        Text("\(profile.provider.displayName) · \(profile.bucket)")
+                        Text("\(profile.provider.displayName) · \(profile.isMultiBucket ? "All buckets" : profile.bucket)")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

@@ -111,7 +111,8 @@ public enum S3Provider: String, Codable, CaseIterable, Identifiable, Hashable, S
             ]
         case .cloudflareR2:
             [
-                "In R2 → Manage API Tokens, click “Create API token” with Object Read & Write.",
+                "In R2 → Manage API Tokens, click “Create API token”.",
+                "Choose “Admin Read & Write” if you want Mount all buckets / Fetch Buckets, or “Object Read & Write” for a single bucket.",
                 "Copy Access Key ID and Secret Access Key (shown only once).",
                 "The endpoint is https://<account-id>.r2.cloudflarestorage.com (shown on the same page)."
             ]
@@ -158,7 +159,7 @@ public enum S3Provider: String, Codable, CaseIterable, Identifiable, Hashable, S
             case .backblazeB2:
                 return "On B2 this usually means a Master Application Key, a key restricted to another bucket, or a wrong region/endpoint. Create a new Application Key for this bucket."
             case .cloudflareR2:
-                return "Check the token has Object Read & Write on this bucket and the endpoint uses your account ID."
+                return "On Cloudflare R2, “Mount all buckets” and “Fetch Buckets” require an “Admin Read & Write” (or “Admin Read Only”) token — “Object Read & Write” cannot call ListBuckets. For a single bucket, check the bucket name and account ID endpoint."
             case .awsS3:
                 return "Check the IAM user has s3:ListBucket/GetObject/PutObject on this bucket and the region matches."
             case .minioCustom:

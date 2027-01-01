@@ -131,8 +131,9 @@ struct ProfileListView: View {
             }
         }
         .sheet(item: $bindableModel.versionHistoryRequest) { request in
-            if let profile = model.profiles.first(where: { $0.id == request.profileID }) {
-                VersionHistoryView(profile: profile, initialPrefix: request.initialPrefix)
+            if let base = model.profiles.first(where: { $0.id == request.profileID }) {
+                let effectiveProfile = request.bucketOverride.map { base.scopedToBucket($0) } ?? base
+                VersionHistoryView(profile: effectiveProfile, initialPrefix: request.initialPrefix)
                     .environment(model)
             }
         }
@@ -160,7 +161,7 @@ private struct ProfileRow: View {
                 .frame(width: 22)
             VStack(alignment: .leading) {
                 Text(profile.displayName).lineLimit(1)
-                Text("\(profile.provider.displayName) · \(profile.bucket)")
+                Text("\(profile.provider.displayName) · \(profile.isMultiBucket ? "All buckets" : profile.bucket)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

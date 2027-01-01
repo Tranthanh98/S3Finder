@@ -13,7 +13,11 @@ struct ProfileEditorView: View {
     @State private var provider: S3Provider = .backblazeB2
     @State private var endpoint = ""
     @State private var regionOverride = ""
+    @State private var mountAllBuckets = false
     @State private var bucket = ""
+    @State private var fetchedBuckets: [S3BucketSummary] = []
+    @State private var isFetchingBuckets = false
+    @State private var fetchBucketsError: String?
     @State private var rootPrefix = ""
     @State private var addressing: S3AddressingStyle = .pathStyle
     @State private var isReadOnly = false
@@ -46,6 +50,7 @@ struct ProfileEditorView: View {
 
     @State private var testResult: TestResult?
     @State private var showCredentialsHelp = false
+    @State private var showValidationErrors = false
     @State private var isTesting = false
     @State private var isBusy = false
     @State private var loaded = false
@@ -64,7 +69,12 @@ struct ProfileEditorView: View {
     var body: some View {
         Form {
             Section("Bucket") {
-                TextField("Display name", text: $displayName, prompt: Text("B2 - Media"))
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("Display name", text: $displayName, prompt: Text("B2 - Media"))
+                    if showValidationErrors, let error = displayNameError {
+                        validationErrorText(error)
+                    }
+                }
                 Picker("Provider", selection: $provider) {
                     ForEach(S3Provider.allCases) { Text($0.displayName).tag($0) }
                 }
@@ -72,74 +82,158 @@ struct ProfileEditorView: View {
                     guard loaded else { return }
                     addressing = newValue.defaultAddressingStyle
                     regionOverride = ""
+                    fetchedBuckets = []
+                    fetchBucketsError = nil
                 }
-                TextField("Endpoint", text: $endpoint, prompt: Text(provider.endpointPlaceholder))
-                Text(provider.helperText).font(.caption).foregroundStyle(.secondary)
-                TextField("Bucket name", text: $bucket)
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("Endpoint", text: $endpoint, prompt: Text(provider.endpointPlaceholder))
+                    if showValidationErrors, let error = endpointError {
+                        validationErrorText(error)
+                    }
+                    Text(provider.helperText).font(.caption).foregroundStyle(.secondary)
+                }
+                Toggle("Mount all buckets", isOn: $mountAllBuckets)
+                if mountAllBuckets {
+                    Text("Mounts every accessible bucket from this provider as a top-level folder in Finder. Requires ListBuckets permission.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            TextField("Bucket name", text: $bucket, prompt: Text("my-bucket"))
+                            if isFetchingBuckets {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Button("Fetch Buckets") { Task { await fetchBuckets() } }
+                            }
+                        }
+                        if showValidationErrors, let error = bucketError {
+                            validationErrorText(error)
+                        }
+                    }
+                    if !fetchedBuckets.isEmpty {
+                        Menu("Choose from fetched buckets (\(fetchedBuckets.count))") {
+                            ForEach(fetchedBuckets) { item in
+                                Button(item.name) {
+                                    bucket = item.name
+                                }
+                            }
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                    }
+                    if let fetchBucketsError {
+                        Text(fetchBucketsError)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
                 Toggle("Read-only", isOn: $isReadOnly)
             }
 
             Section {
                 DisclosureGroup("Advanced") {
-                    TextField("Region", text: $regionOverride, prompt: Text("Auto: \(detectedRegion)"))
-                    Text("Leave empty to detect the region from the endpoint. Only change it if the provider requires a specific signing region.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("Root prefix", text: $rootPrefix, prompt: Text("photos/"))
-                    Picker("Addressing style", selection: $addressing) {
-                        ForEach(S3AddressingStyle.allCases, id: \.self) { Text($0.displayName).tag($0) }
-                    }
-                    Picker("Background refresh", selection: $pollIntervalSeconds) {
-                        Text("Manual only").tag(0)
-                        Text("Every 30 seconds").tag(30)
-                        Text("Every 1 minute").tag(60)
-                        Text("Every 5 minutes").tag(300)
-                        Text("Every 15 minutes").tag(900)
-                    }
-                    Text("How often opened folders check S3 for remote changes. Choose Manual only to minimize API calls.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 12) {
+                        advancedRow("Region", subtitle: "Leave empty to auto-detect from the endpoint.") {
+                            TextField("", text: $regionOverride, prompt: Text("Auto: \(detectedRegion)"))
+                                .labelsHidden()
+                                .multilineTextAlignment(.trailing)
+                                .frame(maxWidth: 200)
+                        }
 
-                    TextField("Public domain URL", text: $publicBaseURL, prompt: Text("https://cdn.example.com"))
-                    if let preview = publicURLPreview {
-                        Text("Enables “Copy Public URL” in Finder → \(preview)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    } else {
-                        Text("Optional custom domain (e.g. Cloudflare R2 Custom Domain or CDN) for “Copy Public URL” in Finder.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                        if !mountAllBuckets {
+                            Divider()
+                            advancedRow("Root prefix", subtitle: "Optional subfolder inside the bucket (e.g. photos/).") {
+                                TextField("", text: $rootPrefix, prompt: Text("photos/"))
+                                    .labelsHidden()
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(maxWidth: 200)
+                            }
+                        }
 
-                    Toggle("Generate Finder thumbnails", isOn: $generateThumbnails)
-                    Text("Fetches images and PDFs up to 25 MB on demand for Finder previews without downloading them locally.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        Divider()
+                        advancedRow("Addressing style", subtitle: "Path-style for B2/R2/MinIO; virtual-hosted for AWS S3.") {
+                            Picker("", selection: $addressing) {
+                                ForEach(S3AddressingStyle.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
 
-                    Picker("Conflict handling", selection: $conflictPolicy) {
-                        ForEach(S3ConflictPolicy.allCases) { Text($0.displayName).tag($0) }
-                    }
-                    Text("When a remote file changes on another machine before you save, Keep both preserves your local edits in a Conflicted Copy.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        Divider()
+                        advancedRow("Background refresh", subtitle: "Choose Manual only to minimize API calls.") {
+                            Picker("", selection: $pollIntervalSeconds) {
+                                Text("Manual only").tag(0)
+                                Text("Every 30 seconds").tag(30)
+                                Text("Every 1 minute").tag(60)
+                                Text("Every 5 minutes").tag(300)
+                                Text("Every 15 minutes").tag(900)
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
 
-                    Picker("Delete behavior", selection: $deleteBehavior) {
-                        ForEach(S3DeleteBehavior.allCases) { Text($0.displayName).tag($0) }
-                    }
-                    Text("On versioned buckets (such as Backblaze B2), Standard creates a recoverable delete marker while Permanent delete purges all versions to free storage immediately.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        if !mountAllBuckets {
+                            Divider()
+                            advancedRow(
+                                "Public domain URL",
+                                subtitle: publicURLPreview.map { "Copy Public URL → \($0)" }
+                                    ?? "Custom CDN/R2 domain for “Copy Public URL” in Finder."
+                            ) {
+                                TextField("", text: $publicBaseURL, prompt: Text("https://cdn.example.com"))
+                                    .labelsHidden()
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(maxWidth: 220)
+                            }
+                            if showValidationErrors, let error = publicBaseURLError {
+                                validationErrorText(error)
+                            }
+                        }
 
-                    Picker("Server-side encryption", selection: $encryptionSelection) {
-                        ForEach(EncryptionSelection.allCases) { Text($0.displayName).tag($0) }
+                        Divider()
+                        advancedRow("Finder thumbnails", subtitle: "Previews for images & PDFs ≤ 25 MB without local download.") {
+                            Toggle("", isOn: $generateThumbnails)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                        }
+
+                        Divider()
+                        advancedRow("Conflict handling", subtitle: "Keep both saves local edits as a Conflicted Copy.") {
+                            Picker("", selection: $conflictPolicy) {
+                                ForEach(S3ConflictPolicy.allCases) { Text($0.displayName).tag($0) }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
+
+                        Divider()
+                        advancedRow("Delete behavior", subtitle: "Permanent delete purges all versions on B2 / versioned S3.") {
+                            Picker("", selection: $deleteBehavior) {
+                                ForEach(S3DeleteBehavior.allCases) { Text($0.displayName).tag($0) }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
+
+                        Divider()
+                        advancedRow("Server-side encryption", subtitle: "Use Bucket default for R2 and B2.") {
+                            Picker("", selection: $encryptionSelection) {
+                                ForEach(EncryptionSelection.allCases) { Text($0.displayName).tag($0) }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
+
+                        if encryptionSelection == .sseKMS {
+                            advancedRow("KMS Key ID / ARN", subtitle: "Optional custom KMS key for SSE-KMS.") {
+                                TextField("", text: $kmsKeyID, prompt: Text("alias/aws/s3"))
+                                    .labelsHidden()
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(maxWidth: 220)
+                            }
+                        }
                     }
-                    if encryptionSelection == .sseKMS {
-                        TextField("KMS Key ID or ARN (optional)", text: $kmsKeyID, prompt: Text("alias/aws/s3 or arn:aws:kms:..."))
-                    }
-                    Text("Use Bucket default for Cloudflare R2 and Backblaze B2. Select SSE-S3 or SSE-KMS if your AWS S3 / MinIO bucket policy requires explicit encryption headers.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
                 }
             }
 
@@ -151,20 +245,30 @@ struct ProfileEditorView: View {
                 .popover(isPresented: $showCredentialsHelp, arrowEdge: .bottom) {
                     CredentialsHelpView(provider: provider)
                 }
-                TextField("Access key ID", text: $accessKey)
-                if let warning = provider.credentialWarning(accessKeyId: accessKey) {
-                    Label(warning, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("Access key ID", text: $accessKey)
+                    if showValidationErrors, let error = accessKeyError {
+                        validationErrorText(error)
+                    }
+                    if let warning = provider.credentialWarning(accessKeyId: accessKey) {
+                        Label(warning, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
                 }
-                SecureField("Secret access key", text: $secretKey)
+                VStack(alignment: .leading, spacing: 4) {
+                    SecureField("Secret access key", text: $secretKey)
+                    if showValidationErrors, let error = secretKeyError {
+                        validationErrorText(error)
+                    }
+                }
                 SecureField("Session token (optional)", text: $sessionToken)
             }
 
             Section {
                 HStack {
                     Button("Test Connection") { Task { await test() } }
-                        .disabled(!isValid || isTesting)
+                        .disabled(isTesting)
                     if isTesting { ProgressView().controlSize(.small) }
                     switch testResult {
                     case .success:
@@ -194,6 +298,7 @@ struct ProfileEditorView: View {
                         Button("Version History…") {
                             model.openVersionHistory(for: existing)
                         }
+                        .disabled(existing.isMultiBucket)
                     }
                 }
             }
@@ -210,14 +315,90 @@ struct ProfileEditorView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.blue)
-                .disabled(!isValid || isBusy)
+                .disabled(isBusy)
             }
         }
         .navigationTitle(isNew ? "New Bucket" : displayName)
         .onAppear(perform: load)
     }
 
+    // MARK: - Advanced Row Helper
+
+    private func advancedRow<Control: View>(
+        _ title: String,
+        subtitle: String,
+        @ViewBuilder control: () -> Control
+    ) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 12)
+            control()
+        }
+    }
+
+    private func validationErrorText(_ message: String) -> some View {
+        Label(message, systemImage: "exclamationmark.circle.fill")
+            .font(.caption)
+            .foregroundStyle(.red)
+    }
+
     // MARK: - Logic
+
+    private var displayNameError: String? {
+        displayName.trimmingCharacters(in: .whitespaces).isEmpty ? "Display name is required." : nil
+    }
+
+    private var endpointError: String? {
+        if endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Endpoint URL is required."
+        }
+        return S3Profile.normalizeEndpoint(endpoint) == nil
+            ? "Enter a valid http:// or https:// endpoint URL."
+            : nil
+    }
+
+    private var bucketError: String? {
+        guard !mountAllBuckets else { return nil }
+        return bucket.trimmingCharacters(in: .whitespaces).isEmpty
+            ? "Bucket name is required (or enable Mount all buckets)."
+            : nil
+    }
+
+    private var publicBaseURLError: String? {
+        guard !mountAllBuckets,
+              !publicBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return normalizedPublicBaseURL == nil
+            ? "Enter a valid Public domain URL (e.g. https://cdn.example.com)."
+            : nil
+    }
+
+    private var accessKeyError: String? {
+        accessKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Access key ID is required." : nil
+    }
+
+    private var secretKeyError: String? {
+        secretKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Secret access key is required." : nil
+    }
+
+    private var isValidForFetchBuckets: Bool {
+        endpointError == nil && accessKeyError == nil && secretKeyError == nil
+    }
+
+    private var isValidForTest: Bool {
+        endpointError == nil && bucketError == nil && accessKeyError == nil && secretKeyError == nil
+    }
+
+    private var isValidForSave: Bool {
+        displayNameError == nil && isValidForTest && publicBaseURLError == nil
+    }
 
     /// Region detected from the endpoint (B2 / AWS) or the provider default (R2 = auto, MinIO = us-east-1).
     private var detectedRegion: String {
@@ -242,15 +423,6 @@ struct ProfileEditorView: View {
         return "\(baseStr)/\(prefix)example.png"
     }
 
-    private var isValid: Bool {
-        let publicOK = publicBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || normalizedPublicBaseURL != nil
-        return !displayName.trimmingCharacters(in: .whitespaces).isEmpty
-            && S3Profile.normalizeEndpoint(endpoint) != nil
-            && !bucket.trimmingCharacters(in: .whitespaces).isEmpty
-            && !accessKey.isEmpty && !secretKey.isEmpty
-            && publicOK
-    }
-
     private func load() {
         guard !loaded else { return }
         if let existing {
@@ -261,6 +433,7 @@ struct ProfileEditorView: View {
             let detected = existing.provider.inferRegion(from: existing.endpointURL.absoluteString)
                 ?? existing.provider.defaultRegion
             regionOverride = existing.region == detected ? "" : existing.region
+            mountAllBuckets = existing.isMultiBucket
             bucket = existing.bucket
             rootPrefix = existing.rootPrefix
             addressing = existing.addressingStyle
@@ -300,13 +473,13 @@ struct ProfileEditorView: View {
             provider: provider,
             endpointURL: url,
             region: effectiveRegion,
-            bucket: bucket,
-            rootPrefix: rootPrefix,
+            bucket: mountAllBuckets ? "" : bucket,
+            rootPrefix: mountAllBuckets ? "" : rootPrefix,
             addressingStyle: addressing,
             isReadOnly: isReadOnly,
             isEnabled: true,
             pollIntervalSeconds: pollIntervalSeconds,
-            publicBaseURL: normalizedPublicBaseURL,
+            publicBaseURL: mountAllBuckets ? nil : normalizedPublicBaseURL,
             generateThumbnails: generateThumbnails,
             conflictPolicy: conflictPolicy,
             deleteBehavior: deleteBehavior,
@@ -331,8 +504,43 @@ struct ProfileEditorView: View {
         S3Credentials(accessKeyId: accessKey, secretAccessKey: secretKey, sessionToken: sessionToken)
     }
 
+    private func fetchBuckets() async {
+        showValidationErrors = true
+        guard isValidForFetchBuckets, let url = S3Profile.normalizeEndpoint(endpoint) else {
+            fetchBucketsError = "Enter Endpoint, Access key ID, and Secret access key first."
+            return
+        }
+        isFetchingBuckets = true
+        fetchBucketsError = nil
+        defer { isFetchingBuckets = false }
+        let tempProfile = S3Profile(
+            displayName: displayName.isEmpty ? "Temp" : displayName,
+            provider: provider,
+            endpointURL: url,
+            region: effectiveRegion,
+            bucket: "",
+            addressingStyle: addressing
+        )
+        do {
+            let list = try await model.fetchBuckets(tempProfile, credentials: draftCredentials())
+            fetchedBuckets = list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            if fetchedBuckets.isEmpty {
+                fetchBucketsError = "No buckets returned for these credentials. You can still type a bucket name manually."
+            } else if bucket.trimmingCharacters(in: .whitespaces).isEmpty, let first = fetchedBuckets.first {
+                bucket = first.name
+            }
+        } catch {
+            fetchBucketsError = "Couldn’t list buckets (\(error.localizedDescription)). You can still type the bucket name manually."
+        }
+    }
+
     private func test() async {
-        guard let profile = draftProfile() else { return }
+        showValidationErrors = true
+        guard isValidForTest, let profile = draftProfile() else {
+            let missing = [endpointError, bucketError, accessKeyError, secretKeyError].compactMap { $0 }
+            testResult = .failure(missing.joined(separator: "\n"))
+            return
+        }
         isTesting = true
         testResult = nil
         defer { isTesting = false }
@@ -349,7 +557,8 @@ struct ProfileEditorView: View {
     }
 
     private func save() async {
-        guard let profile = draftProfile() else { return }
+        showValidationErrors = true
+        guard isValidForSave, let profile = draftProfile() else { return }
         isBusy = true
         defer { isBusy = false }
         do {

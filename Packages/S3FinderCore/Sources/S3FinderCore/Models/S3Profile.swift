@@ -184,6 +184,44 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
         id.uuidString
     }
 
+    /// `true` when no specific bucket is configured and the domain mounts all accessible buckets as top-level folders.
+    public var isMultiBucket: Bool {
+        bucket.isEmpty
+    }
+
+    /// Returns a copy of this profile scoped to a specific bucket (used internally in multi-bucket mode).
+    public func scopedToBucket(_ bucketName: String) -> S3Profile {
+        var copy = self
+        copy.bucket = bucketName.trimmingCharacters(in: .whitespacesAndNewlines)
+        copy.rootPrefix = ""
+        return copy
+    }
+
+    /// Strict S3 bucket name check used to sanitize untrusted deep-link parameters and prevent host/path injection.
+    public static func isValidBucketName(_ raw: String) -> Bool {
+        guard raw.count >= 3 && raw.count <= 63 else { return false }
+        guard let first = raw.unicodeScalars.first, let last = raw.unicodeScalars.last,
+              CharacterSet.alphanumerics.contains(first), CharacterSet.alphanumerics.contains(last) else {
+            return false
+        }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-_"))
+        guard raw.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return false }
+        if raw.contains("..") { return false }
+        return true
+    }
+
+    /// Splits a multi-bucket domain-relative key (`"photos/2026/a.jpg"` or `"photos/"`) into `(bucket, objectKey)`.
+    public static func splitMultiBucketKey(_ relativeKey: String) -> (bucket: String, objectKey: String)? {
+        let clean = relativeKey.hasPrefix("/") ? String(relativeKey.dropFirst()) : relativeKey
+        guard !clean.isEmpty else { return nil }
+        if let slash = clean.firstIndex(of: "/") {
+            let bucket = String(clean[..<slash])
+            let rest = String(clean[clean.index(after: slash)...])
+            return bucket.isEmpty ? nil : (bucket, rest)
+        }
+        return (clean, "")
+    }
+
     /// Normalized root prefix: either `""` or ending with `"/"`, never starting with `"/"`.
     public var normalizedRootPrefix: String {
         Self.normalizePrefix(rootPrefix)

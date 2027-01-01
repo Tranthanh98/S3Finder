@@ -3,6 +3,7 @@ import Foundation
 public protocol S3ClientProtocol: Sendable {
     var profile: S3Profile { get }
 
+    func listBuckets() async throws -> [S3BucketSummary]
     func headBucket() async throws
     func listObjectsV2(
         prefix: String,
@@ -17,6 +18,12 @@ public protocol S3ClientProtocol: Sendable {
     func copyObject(from sourceKey: String, to destinationKey: String, sizeHint: Int64?) async throws -> S3ObjectMetadata
     func deleteObject(key: String) async throws
     func deleteObjects(keys: [String]) async throws -> [S3DeleteFailure]
+    func client(forBucket bucket: String) -> any S3ClientProtocol
+}
+
+public extension S3ClientProtocol {
+    func listBuckets() async throws -> [S3BucketSummary] { [] }
+    func client(forBucket bucket: String) -> any S3ClientProtocol { self }
 }
 
 public final class S3Client: S3ClientProtocol, Sendable {
@@ -54,7 +61,40 @@ public final class S3Client: S3ClientProtocol, Sendable {
         }
     }
 
+    /// Returns a client sharing the same credentials, `URLSession`, and retry policy, scoped to `bucket`.
+    public func forBucket(_ bucket: String) -> S3Client {
+        S3Client(
+            profile: profile.scopedToBucket(bucket),
+            credentials: signer.credentials,
+            session: session,
+            retryPolicy: retryPolicy,
+            multipartConcurrency: multipartConcurrency,
+            multipartThresholdBytes: multipartThresholdBytes,
+            multipartPartSizeBytes: multipartPartSizeBytes
+        )
+    }
+
+    public func client(forBucket bucket: String) -> any S3ClientProtocol {
+        forBucket(bucket)
+    }
+
     // MARK: - Bucket & Listing
+
+    /// Lists all buckets accessible to the configured credentials (`GET /` against the service endpoint).
+    public func listBuckets() async throws -> [S3BucketSummary] {
+        try await retryPolicy.execute {
+            let (url, canonicalPath) = try self.buildServiceRootURL()
+            let request = try self.signer.signedRequest(
+                method: "GET",
+                url: url,
+                canonicalPath: canonicalPath,
+                payloadHash: .empty
+            )
+            let (data, response) = try await self.performDataRequest(request)
+            try self.validate(response: response, body: data)
+            return try S3XMLParser.parseListBuckets(data)
+        }
+    }
 
     public func headBucket() async throws {
         try await retryPolicy.execute {
@@ -312,22 +352,33 @@ public final class S3Client: S3ClientProtocol, Sendable {
         to destinationKey: String,
         sizeHint: Int64? = nil
     ) async throws -> S3ObjectMetadata {
+        try await copyObject(fromBucket: profile.bucket, sourceKey: sourceKey, to: destinationKey, sizeHint: sizeHint)
+    }
+
+    public func copyObject(
+        fromBucket sourceBucket: String,
+        sourceKey: String,
+        to destinationKey: String,
+        sizeHint: Int64? = nil
+    ) async throws -> S3ObjectMetadata {
         let effectiveSize: Int64
         if let sizeHint {
             effectiveSize = sizeHint
         } else {
-            effectiveSize = try await headObject(key: sourceKey).size
+            let sourceClient = (sourceBucket == profile.bucket) ? self : forBucket(sourceBucket)
+            effectiveSize = try await sourceClient.headObject(key: sourceKey).size
         }
 
         if effectiveSize > S3FinderConstants.singlePartCopyLimitBytes {
             return try await copyObjectMultipart(
-                from: sourceKey,
+                fromBucket: sourceBucket,
+                sourceKey: sourceKey,
                 to: destinationKey,
                 totalSize: effectiveSize
             )
         }
 
-        let copySource = "/\(SigV4Signer.uriEncode(profile.bucket, encodeSlash: true))/\(SigV4Signer.uriEncode(sourceKey, encodeSlash: false))"
+        let copySource = "/\(SigV4Signer.uriEncode(sourceBucket, encodeSlash: true))/\(SigV4Signer.uriEncode(sourceKey, encodeSlash: false))"
         var headers: [String: String] = ["x-amz-copy-source": copySource]
         for (k, v) in profile.encryptionMode.sseHeaders {
             headers[k] = v
@@ -735,13 +786,14 @@ public final class S3Client: S3ClientProtocol, Sendable {
     }
 
     private func copyObjectMultipart(
-        from sourceKey: String,
+        fromBucket sourceBucket: String,
+        sourceKey: String,
         to destinationKey: String,
         totalSize: Int64
     ) async throws -> S3ObjectMetadata {
         let partSize = Self.choosePartSize(totalSize: totalSize, minimumPartSize: 64 * 1024 * 1024)
         let uploadID = try await initiateMultipartUpload(key: destinationKey, contentType: nil)
-        let copySource = "/\(SigV4Signer.uriEncode(profile.bucket, encodeSlash: true))/\(SigV4Signer.uriEncode(sourceKey, encodeSlash: false))"
+        let copySource = "/\(SigV4Signer.uriEncode(sourceBucket, encodeSlash: true))/\(SigV4Signer.uriEncode(sourceKey, encodeSlash: false))"
 
         var completedParts: [S3CompletedPart] = []
         do {
@@ -891,6 +943,29 @@ public final class S3Client: S3ClientProtocol, Sendable {
     }
 
     // MARK: - URL Construction & HTTP Helpers
+
+    private func buildServiceRootURL() throws -> (url: URL, canonicalPath: String) {
+        guard let scheme = profile.endpointURL.scheme,
+              let host = profile.endpointURL.host, !host.isEmpty else {
+            throw S3Error.invalidConfiguration("Endpoint URL is invalid")
+        }
+        var rawPathSegments: [String] = []
+        let basePath = profile.endpointURL.path
+        if !basePath.isEmpty && basePath != "/" {
+            rawPathSegments.append(contentsOf: basePath.split(separator: "/").map(String.init))
+        }
+        let encodedSegments = rawPathSegments.map { SigV4Signer.uriEncode($0, encodeSlash: true) }
+        var canonicalPath = "/" + encodedSegments.joined(separator: "/")
+        if !canonicalPath.hasSuffix("/") {
+            canonicalPath += "/"
+        }
+        let portSuffix = profile.endpointURL.port.map { ":\($0)" } ?? ""
+        let urlString = "\(scheme)://\(host)\(portSuffix)\(canonicalPath)"
+        guard let url = URL(string: urlString) else {
+            throw S3Error.invalidConfiguration("Failed to construct service URL: \(urlString)")
+        }
+        return (url, canonicalPath)
+    }
 
     public func buildRequestURL(key: String?, queryItems: [(String, String)] = []) throws -> (url: URL, canonicalPath: String) {
         guard let scheme = profile.endpointURL.scheme,

@@ -50,8 +50,21 @@ final class ThumbnailGenerator: Sendable {
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(tempName)
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
-        _ = try await client.downloadObject(
-            key: profile.fullS3Key(forRelativeKey: record.s3Key),
+        let activeClient: S3Client
+        let downloadKey: String
+        if profile.isMultiBucket {
+            guard let split = S3Profile.splitMultiBucketKey(record.s3Key), !split.objectKey.isEmpty else {
+                return nil
+            }
+            activeClient = client.forBucket(split.bucket)
+            downloadKey = split.objectKey
+        } else {
+            activeClient = client
+            downloadKey = profile.fullS3Key(forRelativeKey: record.s3Key)
+        }
+
+        _ = try await activeClient.downloadObject(
+            key: downloadKey,
             to: tempURL,
             progress: nil
         )

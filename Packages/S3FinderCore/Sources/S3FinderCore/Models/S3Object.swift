@@ -84,6 +84,17 @@ public enum S3BucketVersioningStatus: String, Codable, Hashable, Sendable {
     case unknown = "Unknown"
 }
 
+public struct S3BucketSummary: Identifiable, Hashable, Sendable {
+    public var id: String { name }
+    public let name: String
+    public let creationDate: Date?
+
+    public init(name: String, creationDate: Date? = nil) {
+        self.name = name
+        self.creationDate = creationDate
+    }
+}
+
 public struct S3ObjectEntry: Hashable, Sendable {
     public let key: String
     public let size: Int64

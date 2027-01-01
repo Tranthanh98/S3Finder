@@ -52,6 +52,36 @@ final class DomainContext: @unchecked Sendable {
         profile.fullS3Key(forRelativeKey: relativeKey)
     }
 
+    private struct ResolvedTarget {
+        let client: S3Client
+        let bucket: String
+        let objectKey: String
+    }
+
+    /// Resolves a domain-relative key to the concrete `(S3Client, bucket, objectKey)`.
+    /// In single-bucket mode this uses `self.client` + `rootPrefix`; in multi-bucket mode it splits `<bucket>/<key>`.
+    private func resolveTarget(forRelativeKey relativeKey: String) throws -> ResolvedTarget {
+        if profile.isMultiBucket {
+            guard let split = S3Profile.splitMultiBucketKey(relativeKey) else {
+                throw S3Error.accessDenied("Select a bucket folder first.")
+            }
+            return ResolvedTarget(
+                client: client.forBucket(split.bucket),
+                bucket: split.bucket,
+                objectKey: split.objectKey
+            )
+        }
+        return ResolvedTarget(
+            client: client,
+            bucket: profile.bucket,
+            objectKey: profile.fullS3Key(forRelativeKey: relativeKey)
+        )
+    }
+
+    private func isBucketRootFolder(_ record: ItemRecord) -> Bool {
+        profile.isMultiBucket && record.isFolder && record.parentID == Self.rootID && !record.isRoot
+    }
+
     func item(for record: ItemRecord) -> FileProviderItem {
         FileProviderItem(record: record, profile: profile, rootName: domain.displayName)
     }
@@ -102,17 +132,17 @@ final class DomainContext: @unchecked Sendable {
         }
         guard let manager = NSFileProviderManager(for: domain) else { throw NSFileProviderError(.providerNotFound) }
         let destination = try manager.temporaryDirectoryURL().appendingPathComponent(UUID().uuidString)
-        let key = fullKey(record.s3Key)
+        let target = try resolveTarget(forRelativeKey: record.s3Key)
 
         // Guard archived (Glacier / Deep Archive) objects before attempting GetObject.
         if record.isArchived {
-            let head = try await client.headObject(key: key)
+            let head = try await target.client.headObject(key: target.objectKey)
             if head.isArchivedAndUnrestored {
                 let err = S3Error.archivedObject(
                     storageClass: head.storageClass ?? record.storageClass ?? "GLACIER",
                     restoreInProgress: head.restoreStatus == .inProgress
                 )
-                activity.recordFailure(kind: .download, itemName: record.name, s3Key: key, error: err)
+                activity.recordFailure(kind: .download, itemName: record.name, s3Key: target.objectKey, error: err)
                 throw err
             }
         }
@@ -120,11 +150,11 @@ final class DomainContext: @unchecked Sendable {
         let meta = try await activity.track(
             kind: .download,
             itemName: record.name,
-            s3Key: key,
+            s3Key: target.objectKey,
             totalBytes: record.size,
             progress: progress
         ) {
-            try await client.downloadObject(key: key, to: destination, progress: progress)
+            try await target.client.downloadObject(key: target.objectKey, to: destination, progress: progress)
         }
         var updated = record
         let normalizedMetaClass = S3StorageClass.normalize(meta.storageClass)
@@ -165,28 +195,31 @@ final class DomainContext: @unchecked Sendable {
         guard let parent = try store.item(id: parentID), !parent.isDeleted, parent.isFolder else {
             throw S3Error.notFound("parent \(parentID)")
         }
+        if profile.isMultiBucket && parent.isRoot {
+            throw S3Error.accessDenied("Create or manage buckets in your provider console; drop files inside a bucket folder.")
+        }
         let key = PathMapper.childKey(parentKey: parent.s3Key, name: name, isFolder: isFolder)
         let existing = try store.activeItem(forKey: key)
+        let target = try resolveTarget(forRelativeKey: key)
 
         if isFolder {
             if let existing { return existing }
-            try await client.createFolderMarker(key: fullKey(key))
+            try await target.client.createFolderMarker(key: target.objectKey)
             return try store.createItem(parentID: parentID, name: name, isFolder: true, mtime: mtime)
         }
 
         if existing != nil && !mayOverwrite { throw NSFileProviderError(.filenameCollision) }
-        let full = fullKey(key)
         let fileSize = contents.flatMap {
             (try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? NSNumber)?.int64Value
         } ?? 0
         let meta = try await activity.track(
             kind: .upload,
             itemName: name,
-            s3Key: full,
+            s3Key: target.objectKey,
             totalBytes: fileSize,
             progress: progress
         ) {
-            try await upload(contents: contents, key: full, contentType: contentType, progress: progress)
+            try await upload(client: target.client, contents: contents, key: target.objectKey, contentType: contentType, progress: progress)
         }
         let effectiveMtime = mtime ?? meta.lastModified
         if let existing {
@@ -205,6 +238,7 @@ final class DomainContext: @unchecked Sendable {
     }
 
     private func upload(
+        client targetClient: S3Client,
         contents: URL?,
         key: String,
         contentType: String?,
@@ -212,7 +246,7 @@ final class DomainContext: @unchecked Sendable {
         progress: Progress
     ) async throws -> S3ObjectMetadata {
         if let contents {
-            return try await client.uploadObject(
+            return try await targetClient.uploadObject(
                 key: key,
                 from: contents,
                 contentType: contentType,
@@ -224,7 +258,7 @@ final class DomainContext: @unchecked Sendable {
         let empty = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         FileManager.default.createFile(atPath: empty.path, contents: Data())
         defer { try? FileManager.default.removeItem(at: empty) }
-        return try await client.uploadObject(
+        return try await targetClient.uploadObject(
             key: key,
             from: empty,
             contentType: contentType,
@@ -255,9 +289,15 @@ final class DomainContext: @unchecked Sendable {
         guard var current = try store.item(id: id), !current.isDeleted, !current.isRoot else {
             throw S3Error.notFound(id)
         }
+        if isBucketRootFolder(current) {
+            throw S3Error.accessDenied("Buckets cannot be renamed or moved from Finder.")
+        }
         let targetParentID = newParentID ?? current.parentID
         let targetName = newName ?? current.name
         let isMoving = (targetParentID != current.parentID || targetName != current.name)
+        if isMoving && profile.isMultiBucket && targetParentID == Self.rootID {
+            throw S3Error.accessDenied("Items cannot be moved directly to the account root.")
+        }
 
         // Combined move/rename + content replacement on a file (common in macOS Atomic Save):
         // upload new bytes directly to the destination key, then delete the old key without a redundant CopyObject.
@@ -269,16 +309,17 @@ final class DomainContext: @unchecked Sendable {
             if let clash = try store.activeItem(forKey: newKey), clash.itemID != id, !(mayOverwrite && !clash.isFolder) {
                 throw NSFileProviderError(.filenameCollision)
             }
-            let oldFull = fullKey(current.s3Key)
-            let newFull = fullKey(newKey)
+            let oldTarget = try resolveTarget(forRelativeKey: current.s3Key)
+            let newTarget = try resolveTarget(forRelativeKey: newKey)
             let expectedETag = S3ObjectEntry.cleanETag(baseETag ?? current.etag)
             let fileSize = (try? FileManager.default.attributesOfItem(atPath: contents.path)[.size] as? NSNumber)?.int64Value ?? 0
 
-            // Conflict check on the source key before deleting it: if another machine updated `oldFull`,
-            // preserve `oldFull` instead of deleting their newer version.
+            // Conflict check on the source key before deleting it: if another machine updated `oldTarget`,
+            // preserve it instead of deleting their newer version.
             var sourceModifiedRemotely = false
-            if profile.conflictPolicy == .keepBoth, let expectedETag, oldFull != newFull {
-                if let remoteOld = try? await client.headObject(key: oldFull),
+            let sameRemoteObject = (oldTarget.bucket == newTarget.bucket && oldTarget.objectKey == newTarget.objectKey)
+            if profile.conflictPolicy == .keepBoth, let expectedETag, !sameRemoteObject {
+                if let remoteOld = try? await oldTarget.client.headObject(key: oldTarget.objectKey),
                    let remoteETag = remoteOld.etag, remoteETag != expectedETag {
                     sourceModifiedRemotely = true
                 }
@@ -287,19 +328,19 @@ final class DomainContext: @unchecked Sendable {
             let meta = try await activity.track(
                 kind: .upload,
                 itemName: targetName,
-                s3Key: newFull,
+                s3Key: newTarget.objectKey,
                 totalBytes: fileSize,
                 progress: progress
             ) {
-                try await client.uploadObject(key: newFull, from: contents, contentType: contentType, progress: progress)
+                try await newTarget.client.uploadObject(key: newTarget.objectKey, from: contents, contentType: contentType, progress: progress)
             }
-            if oldFull != newFull && !sourceModifiedRemotely {
-                try? await client.deleteObject(key: oldFull)
+            if !sameRemoteObject && !sourceModifiedRemotely {
+                try? await oldTarget.client.deleteObject(key: oldTarget.objectKey)
             } else if sourceModifiedRemotely {
                 activity.recordCompleted(
                     kind: .conflict,
                     itemName: current.name,
-                    s3Key: oldFull,
+                    s3Key: oldTarget.objectKey,
                     detail: "Remote file changed before rename+save — preserved original “\(current.name)” on S3"
                 )
             }
@@ -323,10 +364,11 @@ final class DomainContext: @unchecked Sendable {
                !(mayOverwrite && !current.isFolder && !clash.isFolder) {
                 throw NSFileProviderError(.filenameCollision)
             }
+            let newTarget = try resolveTarget(forRelativeKey: newKey)
             try await activity.track(
                 kind: .move,
                 itemName: targetName,
-                s3Key: fullKey(newKey),
+                s3Key: newTarget.objectKey,
                 totalBytes: current.size,
                 progress: progress
             ) {
@@ -336,7 +378,7 @@ final class DomainContext: @unchecked Sendable {
         }
 
         if let contents, !current.isFolder {
-            let full = fullKey(current.s3Key)
+            let target = try resolveTarget(forRelativeKey: current.s3Key)
             let expectedETag = S3ObjectEntry.cleanETag(baseETag ?? current.etag)
             let fileSize = (try? FileManager.default.attributesOfItem(atPath: contents.path)[.size] as? NSNumber)?.int64Value ?? 0
             var remoteExists = true
@@ -344,7 +386,7 @@ final class DomainContext: @unchecked Sendable {
             // Layer 1: Pre-flight HeadObject conflict check (universal across B2, R2, AWS S3, MinIO & multipart).
             if profile.conflictPolicy == .keepBoth, let expectedETag {
                 do {
-                    let remoteMeta = try await client.headObject(key: full)
+                    let remoteMeta = try await target.client.headObject(key: target.objectKey)
                     if let remoteETag = remoteMeta.etag, remoteETag != expectedETag {
                         return try await resolveConflictByKeepingBoth(
                             original: current,
@@ -367,12 +409,12 @@ final class DomainContext: @unchecked Sendable {
                 let meta = try await activity.track(
                     kind: .upload,
                     itemName: current.name,
-                    s3Key: full,
+                    s3Key: target.objectKey,
                     totalBytes: fileSize,
                     progress: progress
                 ) {
-                    try await client.uploadObject(
-                        key: full,
+                    try await target.client.uploadObject(
+                        key: target.objectKey,
                         from: contents,
                         contentType: contentType,
                         ifMatchETag: conditionalETag,
@@ -387,7 +429,7 @@ final class DomainContext: @unchecked Sendable {
                     mtime: newMtime ?? meta.lastModified
                 )
             } catch S3Error.conflict where profile.conflictPolicy == .keepBoth {
-                let remoteMeta = try? await client.headObject(key: full)
+                let remoteMeta = try? await target.client.headObject(key: target.objectKey)
                 return try await resolveConflictByKeepingBoth(
                     original: current,
                     remoteMeta: remoteMeta,
@@ -419,17 +461,17 @@ final class DomainContext: @unchecked Sendable {
         )
         let parentKey = (try? store.item(id: original.parentID))?.s3Key ?? ""
         let conflictRelativeKey = PathMapper.childKey(parentKey: parentKey, name: conflictName, isFolder: false)
-        let conflictFullKey = fullKey(conflictRelativeKey)
+        let conflictTarget = try resolveTarget(forRelativeKey: conflictRelativeKey)
 
         let conflictMeta = try await activity.track(
             kind: .conflict,
             itemName: conflictName,
-            s3Key: conflictFullKey,
+            s3Key: conflictTarget.objectKey,
             totalBytes: localSize,
             progress: progress
         ) {
-            try await client.uploadObject(
-                key: conflictFullKey,
+            try await conflictTarget.client.uploadObject(
+                key: conflictTarget.objectKey,
                 from: localContents,
                 contentType: contentType,
                 progress: progress
@@ -459,10 +501,11 @@ final class DomainContext: @unchecked Sendable {
             updatedOriginal = original
         }
 
+        let originalTarget = try? resolveTarget(forRelativeKey: original.s3Key)
         activity.recordCompleted(
             kind: .conflict,
             itemName: original.name,
-            s3Key: fullKey(original.s3Key),
+            s3Key: originalTarget?.objectKey ?? original.s3Key,
             detail: "Remote file changed — saved local copy as “\(conflictName)”"
         )
         signalWorkingSet()
@@ -473,18 +516,23 @@ final class DomainContext: @unchecked Sendable {
     }
 
     private func moveRemote(_ record: ItemRecord, toKey newKey: String, progress: Progress) async throws {
-        let oldFull = fullKey(record.s3Key)
-        let newFull = fullKey(newKey)
+        let oldTarget = try resolveTarget(forRelativeKey: record.s3Key)
+        let newTarget = try resolveTarget(forRelativeKey: newKey)
 
         guard record.isFolder else {
-            _ = try await client.copyObject(from: oldFull, to: newFull, sizeHint: record.size)
-            try await client.deleteObject(key: oldFull)
+            _ = try await newTarget.client.copyObject(
+                fromBucket: oldTarget.bucket,
+                sourceKey: oldTarget.objectKey,
+                to: newTarget.objectKey,
+                sizeHint: record.size
+            )
+            try await oldTarget.client.deleteObject(key: oldTarget.objectKey)
             return
         }
 
-        let entries = try await client.listAllKeys(under: oldFull)
+        let entries = try await oldTarget.client.listAllKeys(under: oldTarget.objectKey)
         if entries.isEmpty {
-            try await client.createFolderMarker(key: newFull)
+            try await newTarget.client.createFolderMarker(key: newTarget.objectKey)
             return
         }
         progress.totalUnitCount = Int64(entries.count)
@@ -493,16 +541,21 @@ final class DomainContext: @unchecked Sendable {
         for chunk in entries.chunked(into: 8) {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 for entry in chunk {
-                    let destination = newFull + entry.key.dropFirst(oldFull.count)
-                    group.addTask { [client] in
-                        _ = try await client.copyObject(from: entry.key, to: destination, sizeHint: entry.size)
+                    let destination = newTarget.objectKey + entry.key.dropFirst(oldTarget.objectKey.count)
+                    group.addTask { [destClient = newTarget.client, srcBucket = oldTarget.bucket] in
+                        _ = try await destClient.copyObject(
+                            fromBucket: srcBucket,
+                            sourceKey: entry.key,
+                            to: destination,
+                            sizeHint: entry.size
+                        )
                     }
                 }
                 try await group.waitForAll()
             }
             progress.completedUnitCount += Int64(chunk.count)
         }
-        try await deleteKeys(entries.map(\.key))
+        try await deleteKeys(entries.map(\.key), using: oldTarget.client)
     }
 
     // MARK: - Delete
@@ -510,56 +563,66 @@ final class DomainContext: @unchecked Sendable {
     func delete(id: String, recursive: Bool) async throws {
         try ensureWritable()
         guard let record = try store.item(id: id), !record.isDeleted, !record.isRoot else { return }
+        if isBucketRootFolder(record) {
+            throw S3Error.accessDenied("Buckets cannot be deleted from Finder.")
+        }
 
-        let full = fullKey(record.s3Key)
-        try await activity.track(kind: .delete, itemName: record.name, s3Key: full) {
+        let target = try resolveTarget(forRelativeKey: record.s3Key)
+        try await activity.track(kind: .delete, itemName: record.name, s3Key: target.objectKey) {
             if record.isFolder {
-                let entries = try await client.listAllKeys(under: full)
+                let entries = try await target.client.listAllKeys(under: target.objectKey)
                 let hasRealChildren = entries.contains { entry in
-                    entry.key != full && !ExclusionFilter.isExcluded(key: entry.key)
+                    entry.key != target.objectKey && !ExclusionFilter.isExcluded(key: entry.key)
                 }
                 if hasRealChildren && !recursive { throw NSFileProviderError(.directoryNotEmpty) }
 
                 if profile.deleteBehavior == .permanentDeleteAllVersions,
-                   let versions = try await listVersionsOrFallback(under: full, exactKey: nil),
+                   let versions = try await listVersionsOrFallback(using: target.client, under: target.objectKey, exactKey: nil),
                    !versions.isEmpty {
-                    try await deleteVersionTargets(versions.map { S3VersionDeleteTarget(key: $0.key, versionId: $0.versionId) })
+                    try await deleteVersionTargets(
+                        versions.map { S3VersionDeleteTarget(key: $0.key, versionId: $0.versionId) },
+                        using: target.client
+                    )
                 } else {
-                    try await deleteKeys(entries.map(\.key))
+                    try await deleteKeys(entries.map(\.key), using: target.client)
                 }
             } else {
                 if profile.deleteBehavior == .permanentDeleteAllVersions,
-                   let versions = try await listVersionsOrFallback(under: full, exactKey: full),
+                   let versions = try await listVersionsOrFallback(using: target.client, under: target.objectKey, exactKey: target.objectKey),
                    !versions.isEmpty {
-                    try await deleteVersionTargets(versions.map { S3VersionDeleteTarget(key: $0.key, versionId: $0.versionId) })
+                    try await deleteVersionTargets(
+                        versions.map { S3VersionDeleteTarget(key: $0.key, versionId: $0.versionId) },
+                        using: target.client
+                    )
                 } else {
-                    try await client.deleteObject(key: full)
+                    try await target.client.deleteObject(key: target.objectKey)
                 }
             }
         }
         try store.deleteItem(id: id)
 
-        // Keep an implicit parent folder alive if we just deleted its last child.
+        // Keep an implicit parent folder alive if we just deleted its last child (skip top-level bucket folders).
         if let parent = try store.item(id: record.parentID),
-           !parent.isRoot, !parent.isDeleted, parent.isImplicitFolder,
-           try store.children(of: parent.itemID).isEmpty {
-            try? await client.createFolderMarker(key: fullKey(parent.s3Key))
+           !parent.isRoot, !parent.isDeleted, parent.isImplicitFolder, !isBucketRootFolder(parent),
+           try store.children(of: parent.itemID).isEmpty,
+           let parentTarget = try? resolveTarget(forRelativeKey: parent.s3Key) {
+            try? await parentTarget.client.createFolderMarker(key: parentTarget.objectKey)
         }
     }
 
     /// Lists versions for permanent delete, falling back to `nil` (standard delete) on providers
     /// that do not implement `ListObjectVersions` (e.g. Cloudflare R2 HTTP 501) or keys lacking `ListBucketVersions`.
-    private func listVersionsOrFallback(under prefix: String, exactKey: String?) async throws -> [S3ObjectVersion]? {
+    private func listVersionsOrFallback(using targetClient: S3Client, under prefix: String, exactKey: String?) async throws -> [S3ObjectVersion]? {
         do {
-            return try await client.listAllVersions(under: prefix, exactKey: exactKey)
+            return try await targetClient.listAllVersions(under: prefix, exactKey: exactKey)
         } catch S3Error.httpError(statusCode: 501, _, _), S3Error.accessDenied {
             return nil
         }
     }
 
-    private func deleteVersionTargets(_ targets: [S3VersionDeleteTarget]) async throws {
+    private func deleteVersionTargets(_ targets: [S3VersionDeleteTarget], using targetClient: S3Client) async throws {
         for batch in targets.chunked(into: 1000) {
-            let failures = try await client.deleteObjectVersions(targets: batch)
+            let failures = try await targetClient.deleteObjectVersions(targets: batch)
             if let first = failures.first {
                 throw S3Error.httpError(statusCode: 500, code: first.code, message: "\(first.key): \(first.message)")
             }
@@ -572,13 +635,18 @@ final class DomainContext: @unchecked Sendable {
         guard let record = try store.item(id: itemID), !record.isDeleted, !record.isFolder else {
             throw S3Error.notFound(itemID)
         }
+        let target = try resolveTarget(forRelativeKey: record.s3Key)
         var components = URLComponents()
         components.scheme = S3FinderConstants.urlScheme
         components.host = "versions"
-        components.queryItems = [
+        var queryItems = [
             URLQueryItem(name: "domain", value: profile.domainIdentifier),
-            URLQueryItem(name: "key", value: fullKey(record.s3Key))
+            URLQueryItem(name: "key", value: target.objectKey)
         ]
+        if profile.isMultiBucket {
+            queryItems.append(URLQueryItem(name: "bucket", value: target.bucket))
+        }
+        components.queryItems = queryItems
         guard let url = components.url else {
             throw S3Error.invalidConfiguration("Failed to build version history URL")
         }
@@ -591,33 +659,33 @@ final class DomainContext: @unchecked Sendable {
         var firstKey = ""
 
         let label: String
-        let builder: (String) throws -> URL?
+        let builder: (ResolvedTarget) throws -> URL?
 
         switch actionIdentifier {
         case S3FinderConstants.CustomActionID.copyPresigned1h:
             label = "Copied Presigned URL (1h)"
-            builder = { try self.client.presignedGetURL(key: $0, expiry: .oneHour) }
+            builder = { try $0.client.presignedGetURL(key: $0.objectKey, expiry: .oneHour) }
         case S3FinderConstants.CustomActionID.copyPresigned24h:
             label = "Copied Presigned URL (24h)"
-            builder = { try self.client.presignedGetURL(key: $0, expiry: .oneDay) }
+            builder = { try $0.client.presignedGetURL(key: $0.objectKey, expiry: .oneDay) }
         case S3FinderConstants.CustomActionID.copyPresigned7d:
             label = "Copied Presigned URL (7d)"
-            builder = { try self.client.presignedGetURL(key: $0, expiry: .sevenDays) }
+            builder = { try $0.client.presignedGetURL(key: $0.objectKey, expiry: .sevenDays) }
         case S3FinderConstants.CustomActionID.copyPublicURL:
             label = "Copied Public URL"
-            builder = { self.profile.publicURL(forFullS3Key: $0) }
+            builder = { self.profile.publicURL(forFullS3Key: $0.objectKey) }
         default:
             throw CocoaError(.featureUnsupported)
         }
 
         for id in itemIDs {
             guard let record = try store.item(id: id), !record.isDeleted, !record.isFolder else { continue }
-            let key = fullKey(record.s3Key)
+            let target = try resolveTarget(forRelativeKey: record.s3Key)
             if firstName.isEmpty {
                 firstName = record.name
-                firstKey = key
+                firstKey = target.objectKey
             }
-            if let url = try builder(key) {
+            if let url = try builder(target) {
                 urls.append(url)
             }
         }
@@ -634,9 +702,9 @@ final class DomainContext: @unchecked Sendable {
         return try await thumbnails.thumbnailData(for: record, requestedSize: requestedSize)
     }
 
-    private func deleteKeys(_ keys: [String]) async throws {
+    private func deleteKeys(_ keys: [String], using targetClient: S3Client) async throws {
         for batch in keys.chunked(into: 1000) {
-            let failures = try await client.deleteObjects(keys: batch)
+            let failures = try await targetClient.deleteObjects(keys: batch)
             if let first = failures.first {
                 throw S3Error.httpError(statusCode: 500, code: first.code, message: "\(first.key): \(first.message)")
             }
