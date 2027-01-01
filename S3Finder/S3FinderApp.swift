@@ -31,7 +31,7 @@ struct S3FinderApp: App {
                     activity.refresh()
                 }
         } label: {
-            MenuBarLabel(symbolName: menuBarSymbolName)
+            MenuBarLabel(state: menuBarIconState)
                 .environment(model)
         }
         .menuBarExtraStyle(.window)
@@ -43,30 +43,49 @@ struct S3FinderApp: App {
         }
     }
 
-    private var menuBarSymbolName: String {
+    private var menuBarIconState: MenuBarIconState {
         if activity.hasActiveTransfers {
-            return "arrow.up.arrow.down.circle.fill"
+            return .transferring
         }
         if activity.unseenErrorCount > 0 {
-            return "externaldrive.badge.exclamationmark"
+            return .error
         }
-        return model.mountedIDs.isEmpty ? "externaldrive" : "externaldrive.fill"
+        return .idle
     }
+}
+
+private enum MenuBarIconState {
+    case idle
+    case transferring
+    case error
 }
 
 private struct MenuBarLabel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
-    let symbolName: String
+    let state: MenuBarIconState
 
     var body: some View {
-        Image(systemName: symbolName)
-            .accessibilityLabel("S3Finder")
-            .onAppear {
-                if let delegate = NSApp.delegate as? AppDelegate {
-                    delegate.openMainWindowHandler = { openWindow(id: "main") }
-                    delegate.openURLHandler = { url in model.handleIncomingURL(url) }
-                }
+        Group {
+            switch state {
+            case .idle:
+                Image("menubar-icon")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 18, height: 18)
+            case .transferring:
+                Image(systemName: "arrow.up.arrow.down.circle.fill")
+            case .error:
+                Image(systemName: "exclamationmark.triangle.fill")
             }
+        }
+        .accessibilityLabel("S3Finder")
+        .onAppear {
+            if let delegate = NSApp.delegate as? AppDelegate {
+                delegate.openMainWindowHandler = { openWindow(id: "main") }
+                delegate.openURLHandler = { url in model.handleIncomingURL(url) }
+            }
+        }
     }
 }

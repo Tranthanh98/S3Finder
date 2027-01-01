@@ -79,6 +79,20 @@ if [ "$INSTALL" -eq 1 ]; then
   pkill -x S3Finder >/dev/null 2>&1 || true
   rm -rf "$TARGET_APP"
   ditto "$APP" "$TARGET_APP"
+
+  # Unregister and remove DerivedData Debug/Release app bundles so macOS LaunchServices
+  # and pluginkit only see the single installed /Applications/S3Finder.app.
+  PRODUCTS_ROOT="$(dirname "$PRODUCTS")"
+  for cfg in Debug Release; do
+    STALE_APP="$PRODUCTS_ROOT/$cfg/S3Finder.app"
+    if [ -d "$STALE_APP" ]; then
+      if [ -d "$STALE_APP/Contents/PlugIns/S3FinderFileProvider.appex" ]; then
+        pluginkit -r "$STALE_APP/Contents/PlugIns/S3FinderFileProvider.appex" >/dev/null 2>&1 || true
+      fi
+      rm -rf "$STALE_APP"
+    fi
+  done
+
   # Re-register the embedded File Provider extension from /Applications.
   if [ -d "$TARGET_APP/Contents/PlugIns/S3FinderFileProvider.appex" ]; then
     pluginkit -a "$TARGET_APP/Contents/PlugIns/S3FinderFileProvider.appex" >/dev/null 2>&1 || true

@@ -62,15 +62,34 @@ struct ProfileListView: View {
                 }
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
-            .toolbar {
-                ToolbarItemGroup {
-                    Button("Add Bucket", systemImage: "plus") {
-                        model.selectedDestination = .newBucket
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    Divider()
+                    HStack(spacing: 8) {
+                        Button {
+                            model.selectedDestination = .newBucket
+                        } label: {
+                            Label("Add Bucket", systemImage: "plus")
+                                .font(.callout)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Add Bucket")
+
+                        Spacer()
+
+                        Button {
+                            openSettings()
+                        } label: {
+                            Image(systemName: "gearshape")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Settings")
+                        .accessibilityLabel("Settings")
                     }
-                    Button("Settings", systemImage: "gearshape") {
-                        openSettings()
-                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
                 }
+                .background(.bar)
             }
         } detail: {
             switch model.selectedDestination {
