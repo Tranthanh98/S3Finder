@@ -24,6 +24,41 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSExtension</key>
 	<dict>
+		<key>NSExtensionFileProviderActions</key>
+		<array>
+			<dict>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileproviderItems, $item, $item.userInfo.isFile == YES).@count == fileproviderItems.@count AND fileproviderItems.@count &gt;= 1</string>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>com.thanhtran.s3finder.action.copyPresigned1h</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Copy Presigned URL (1 Hour)</string>
+			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileproviderItems, $item, $item.userInfo.isFile == YES).@count == fileproviderItems.@count AND fileproviderItems.@count &gt;= 1</string>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>com.thanhtran.s3finder.action.copyPresigned24h</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Copy Presigned URL (24 Hours)</string>
+			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileproviderItems, $item, $item.userInfo.isFile == YES).@count == fileproviderItems.@count AND fileproviderItems.@count &gt;= 1</string>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>com.thanhtran.s3finder.action.copyPresigned7d</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Copy Presigned URL (7 Days)</string>
+			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileproviderItems, $item, $item.userInfo.isFile == YES AND $item.userInfo.hasPublicURL == YES).@count == fileproviderItems.@count AND fileproviderItems.@count &gt;= 1</string>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>com.thanhtran.s3finder.action.copyPublicURL</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Copy Public URL</string>
+			</dict>
+		</array>
 		<key>NSExtensionFileProviderDocumentGroup</key>
 		<string>$(TeamIdentifierPrefix)com.thanhtran.s3finder.shared</string>
 		<key>NSExtensionFileProviderSupportsEnumeration</key>

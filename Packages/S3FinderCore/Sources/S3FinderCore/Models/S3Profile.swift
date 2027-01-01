@@ -1,5 +1,31 @@
 import Foundation
 
+public enum S3PresignExpiry: Int, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    case oneHour = 3600
+    case oneDay = 86_400
+    case sevenDays = 604_800
+
+    public var id: Int { rawValue }
+
+    public var timeInterval: TimeInterval { TimeInterval(rawValue) }
+
+    public var shortLabel: String {
+        switch self {
+        case .oneHour: "1h"
+        case .oneDay: "24h"
+        case .sevenDays: "7d"
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .oneHour: "1 Hour"
+        case .oneDay: "24 Hours"
+        case .sevenDays: "7 Days"
+        }
+    }
+}
+
 public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var displayName: String
@@ -13,6 +39,10 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
     public var isEnabled: Bool
     /// Background refresh interval in seconds (`0` disables periodic polling).
     public var pollIntervalSeconds: Int
+    /// Optional custom public base URL (e.g. Cloudflare R2 Custom Domain or CDN) for "Copy Public URL".
+    public var publicBaseURL: URL?
+    /// Whether Finder may fetch images/PDFs on demand to render thumbnails (≤ 25 MiB).
+    public var generateThumbnails: Bool
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -28,6 +58,8 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
         isReadOnly: Bool = false,
         isEnabled: Bool = true,
         pollIntervalSeconds: Int = S3FinderConstants.defaultPollIntervalSeconds,
+        publicBaseURL: URL? = nil,
+        generateThumbnails: Bool = true,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -42,13 +74,16 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
         self.isReadOnly = isReadOnly
         self.isEnabled = isEnabled
         self.pollIntervalSeconds = max(0, pollIntervalSeconds)
+        self.publicBaseURL = publicBaseURL.flatMap { Self.normalizePublicBaseURL($0.absoluteString) }
+        self.generateThumbnails = generateThumbnails
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, displayName, provider, endpointURL, region, bucket, rootPrefix
-        case addressingStyle, isReadOnly, isEnabled, pollIntervalSeconds, createdAt, updatedAt
+        case addressingStyle, isReadOnly, isEnabled, pollIntervalSeconds
+        case publicBaseURL, generateThumbnails, createdAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -65,6 +100,8 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
         isEnabled = try c.decode(Bool.self, forKey: .isEnabled)
         pollIntervalSeconds = max(0, try c.decodeIfPresent(Int.self, forKey: .pollIntervalSeconds)
             ?? S3FinderConstants.defaultPollIntervalSeconds)
+        publicBaseURL = try c.decodeIfPresent(URL.self, forKey: .publicBaseURL)
+        generateThumbnails = try c.decodeIfPresent(Bool.self, forKey: .generateThumbnails) ?? true
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
     }
@@ -103,6 +140,43 @@ public struct S3Profile: Identifiable, Codable, Hashable, Sendable {
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host, !host.isEmpty else { return nil }
         return url
+    }
+
+    /// Normalizes a custom public domain URL (e.g. `cdn.example.com` -> `https://cdn.example.com`).
+    public static func normalizePublicBaseURL(_ raw: String) -> URL? {
+        normalizeEndpoint(raw)
+    }
+
+    /// Builds the public URL for a full S3 object key using `publicBaseURL`, preserving `/` separators
+    /// and RFC-3986 encoding each path segment.
+    public func publicURL(forFullS3Key fullKey: String) -> URL? {
+        guard let base = publicBaseURL,
+              let scheme = base.scheme,
+              let host = base.host, !host.isEmpty else {
+            return nil
+        }
+
+        var segments: [String] = []
+        let basePath = base.path
+        if !basePath.isEmpty && basePath != "/" {
+            segments.append(contentsOf: basePath.split(separator: "/").map(String.init))
+        }
+
+        let cleanKey = fullKey.hasPrefix("/") ? String(fullKey.dropFirst()) : fullKey
+        let trailingSlash = cleanKey.hasSuffix("/")
+        if !cleanKey.isEmpty {
+            let keyParts = cleanKey.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            if trailingSlash, keyParts.last == "" {
+                segments.append(contentsOf: keyParts.dropLast())
+            } else {
+                segments.append(contentsOf: keyParts)
+            }
+        }
+
+        let encodedPath = "/" + segments.map { SigV4Signer.uriEncode($0, encodeSlash: true) }.joined(separator: "/")
+        let finalPath = (trailingSlash && !encodedPath.hasSuffix("/")) ? encodedPath + "/" : encodedPath
+        let portSuffix = base.port.map { ":\($0)" } ?? ""
+        return URL(string: "\(scheme)://\(host)\(portSuffix)\(finalPath)")
     }
 
     /// Converts a domain-relative key (e.g. `"docs/a.txt"`) into the full S3 bucket key.

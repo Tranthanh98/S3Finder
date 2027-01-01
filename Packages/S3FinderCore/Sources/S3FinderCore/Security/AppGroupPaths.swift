@@ -42,6 +42,21 @@ public struct AppGroupPaths: Sendable {
         baseDirectory.appendingPathComponent("Databases", isDirectory: true)
     }
 
+    public var activityDatabaseURL: URL {
+        baseDirectory.appendingPathComponent("activity.sqlite", isDirectory: false)
+    }
+
+    public var thumbnailsDirectoryURL: URL {
+        baseDirectory
+            .appendingPathComponent("Caches", isDirectory: true)
+            .appendingPathComponent("Thumbnails", isDirectory: true)
+    }
+
+    public func thumbnailCacheDirectoryURL(forDomainID domainID: String) -> URL {
+        let sanitized = domainID.replacingOccurrences(of: "/", with: "_")
+        return thumbnailsDirectoryURL.appendingPathComponent(sanitized, isDirectory: true)
+    }
+
     public func databaseURL(forDomainID domainID: String) -> URL {
         let sanitized = domainID.replacingOccurrences(of: "/", with: "_")
         return databasesDirectoryURL.appendingPathComponent("\(sanitized).sqlite", isDirectory: false)
@@ -50,5 +65,6 @@ public struct AppGroupPaths: Sendable {
     public func ensureDirectoriesExist() throws {
         try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: databasesDirectoryURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: thumbnailsDirectoryURL, withIntermediateDirectories: true)
     }
 }

@@ -3,15 +3,38 @@ import Foundation
 import Observation
 import S3FinderCore
 
+enum SidebarDestination: Hashable {
+    case activity
+    case bucket(UUID)
+    case newBucket
+}
+
 @Observable
 final class AppModel {
     var profiles: [S3Profile] = []
     var mountedIDs: Set<String> = []
+    var selectedDestination: SidebarDestination?
     var errorMessage: String?
+    var hideDockWhenClosed: Bool {
+        didSet {
+            UserDefaults.standard.set(hideDockWhenClosed, forKey: AppDelegate.hideDockDefaultsKey)
+            (NSApp.delegate as? AppDelegate)?.syncActivationPolicy()
+        }
+    }
 
     private let profileStore = ProfileStore()
     private let credentialsStore = KeychainCredentialsStore()
     private let domains = DomainController()
+
+    init() {
+        if UserDefaults.standard.object(forKey: AppDelegate.hideDockDefaultsKey) == nil {
+            UserDefaults.standard.set(true, forKey: AppDelegate.hideDockDefaultsKey)
+        }
+        self.hideDockWhenClosed = UserDefaults.standard.bool(forKey: AppDelegate.hideDockDefaultsKey)
+        Task { @MainActor [weak self] in
+            await self?.reload()
+        }
+    }
 
     func reload() async {
         do {
@@ -50,10 +73,42 @@ final class AppModel {
             try credentialsStore.delete(for: profile.id)
             profiles = try profileStore.delete(profileID: profile.id)
             try? FileManager.default.removeItem(at: profileStore.paths.databaseURL(forDomainID: profile.domainIdentifier))
+            try? FileManager.default.removeItem(at: profileStore.paths.thumbnailCacheDirectoryURL(forDomainID: profile.domainIdentifier))
+            if let activityStore = try? ActivityStore(url: profileStore.paths.activityDatabaseURL) {
+                try? activityStore.deleteAll(forDomainID: profile.domainIdentifier)
+            }
+            if selectedDestination == .bucket(profile.id) {
+                selectedDestination = nil
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
         mountedIDs = await domains.mountedDomainIdentifiers()
+    }
+
+    func thumbnailCacheTotalBytes() -> Int64 {
+        let root = profileStore.paths.thumbnailsDirectoryURL
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            if let vals = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+               vals.isRegularFile == true {
+                total += Int64(vals.fileSize ?? 0)
+            }
+        }
+        return total
+    }
+
+    func clearAllThumbnailCaches() {
+        let fm = FileManager.default
+        let root = profileStore.paths.thumbnailsDirectoryURL
+        try? fm.removeItem(at: root)
+        try? fm.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
     func setMounted(_ profile: S3Profile, _ mounted: Bool) async {

@@ -6,11 +6,13 @@ import UniformTypeIdentifiers
 final class FileProviderItem: NSObject, NSFileProviderItem {
     private let record: ItemRecord
     private let readOnly: Bool
+    private let hasPublicURL: Bool
     private let displayName: String
 
     init(record: ItemRecord, profile: S3Profile, rootName: String) {
         self.record = record
         self.readOnly = profile.isReadOnly
+        self.hasPublicURL = profile.publicBaseURL != nil
         self.displayName = record.isRoot ? rootName : record.name
     }
 
@@ -58,5 +60,13 @@ final class FileProviderItem: NSObject, NSFileProviderItem {
             contentVersion: Data(content.utf8),
             metadataVersion: Data("\(record.metadataVersion)".utf8)
         )
+    }
+
+    /// Exposed to `NSExtensionFileProviderActionActivationRule` predicates in Finder's context menu.
+    var userInfo: [AnyHashable: Any]? {
+        [
+            "isFile": !record.isFolder,
+            "hasPublicURL": hasPublicURL
+        ]
     }
 }

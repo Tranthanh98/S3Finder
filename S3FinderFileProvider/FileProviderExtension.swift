@@ -1,9 +1,14 @@
+import AppKit
 import FileProvider
 import Foundation
 import S3FinderCore
 import UniformTypeIdentifiers
 
-final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
+final class FileProviderExtension: NSObject,
+    NSFileProviderReplicatedExtension,
+    NSFileProviderCustomAction,
+    NSFileProviderThumbnailing
+{
     private let domain: NSFileProviderDomain
     private let setup: Result<DomainContext, Error>
     private var pollTimer: DispatchSourceTimer?
@@ -223,5 +228,209 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         default:
             return FolderEnumerator(context: context, folderID: DomainContext.recordID(for: containerItemIdentifier))
         }
+    }
+
+    // MARK: - Custom Finder Context Actions (Presigned / Public URL)
+
+    func performAction(
+        identifier actionIdentifier: NSFileProviderExtensionActionIdentifier,
+        onItemsWithIdentifiers itemIdentifiers: [NSFileProviderItemIdentifier],
+        completionHandler: @escaping (Error?) -> Void
+    ) -> Progress {
+        guard let context = withContext({ completionHandler($0) }) else { return Progress() }
+        let progress = Progress(totalUnitCount: 1)
+        let recordIDs = itemIdentifiers.map(DomainContext.recordID(for:))
+        let actionRaw = actionIdentifier.rawValue
+        let finishOnce = OnceErrorCompletion(completionHandler)
+
+        let task = Task {
+            do {
+                try Task.checkCancellation()
+                let result = try context.generateShareURLs(actionIdentifier: actionRaw, itemIDs: recordIDs)
+                try Task.checkCancellation()
+                let joined = result.urls.map(\.absoluteString).joined(separator: "\n")
+                let copied = await MainActor.run { () -> Bool in
+                    guard !Task.isCancelled else { return false }
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(joined, forType: .string)
+                    return true
+                }
+                guard copied, !Task.isCancelled else {
+                    finishOnce.complete(CocoaError(.userCancelled))
+                    return
+                }
+                context.activity.recordCompleted(
+                    kind: .link,
+                    itemName: result.itemName,
+                    s3Key: result.s3Key,
+                    detail: result.label
+                )
+                progress.completedUnitCount = 1
+                finishOnce.complete(nil)
+            } catch {
+                if !Task.isCancelled {
+                    context.activity.recordFailure(
+                        kind: .link,
+                        itemName: actionRaw,
+                        s3Key: "",
+                        error: error
+                    )
+                }
+                finishOnce.complete(FileProviderErrors.map(error))
+            }
+        }
+        progress.cancellationHandler = {
+            task.cancel()
+            finishOnce.complete(CocoaError(.userCancelled))
+        }
+        return progress
+    }
+
+    // MARK: - Thumbnails
+
+    func fetchThumbnails(
+        for itemIdentifiers: [NSFileProviderItemIdentifier],
+        requestedSize size: CGSize,
+        perThumbnailCompletionHandler: @escaping (NSFileProviderItemIdentifier, Data?, Error?) -> Void,
+        completionHandler: @escaping (Error?) -> Void
+    ) -> Progress {
+        guard let context = withContext({ completionHandler($0) }) else { return Progress() }
+        guard !itemIdentifiers.isEmpty else {
+            completionHandler(nil)
+            return Progress()
+        }
+
+        let progress = Progress(totalUnitCount: Int64(itemIdentifiers.count))
+        let responder = ThumbnailBatchResponder(
+            perThumbnail: perThumbnailCompletionHandler,
+            completion: completionHandler
+        )
+
+        let task = Task {
+            let maxConcurrency = 4
+            await withTaskGroup(of: Void.self) { group in
+                var index = 0
+                let initial = min(maxConcurrency, itemIdentifiers.count)
+
+                func enqueue(_ identifier: NSFileProviderItemIdentifier) {
+                    group.addTask {
+                        if Task.isCancelled { return }
+                        let recordID = DomainContext.recordID(for: identifier)
+                        do {
+                            let data = try await context.fetchThumbnail(id: recordID, requestedSize: size)
+                            if !Task.isCancelled {
+                                responder.deliver(identifier, data: data, error: nil)
+                            }
+                        } catch {
+                            if !Task.isCancelled {
+                                // Per NSFileProviderThumbnailing docs, pass nil/nil when unsupported or transient failure shouldn't break UI.
+                                responder.deliver(identifier, data: nil, error: nil)
+                            }
+                        }
+                    }
+                }
+
+                while index < initial {
+                    enqueue(itemIdentifiers[index])
+                    index += 1
+                }
+
+                while await group.next() != nil {
+                    progress.completedUnitCount += 1
+                    if Task.isCancelled { break }
+                    if index < itemIdentifiers.count {
+                        enqueue(itemIdentifiers[index])
+                        index += 1
+                    }
+                }
+            }
+
+            if Task.isCancelled {
+                responder.finish(CocoaError(.userCancelled))
+            } else {
+                responder.finish(nil)
+            }
+        }
+
+        progress.cancellationHandler = {
+            task.cancel()
+            responder.finish(CocoaError(.userCancelled))
+        }
+        return progress
+    }
+}
+
+/// Ensures an extension completion handler is invoked at most once even under concurrent cancellation.
+private final class OnceErrorCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: ((Error?) -> Void)?
+
+    init(_ handler: @escaping (Error?) -> Void) {
+        self.handler = handler
+    }
+
+    func complete(_ error: Error?) {
+        let callback: ((Error?) -> Void)? = lock.withLock {
+            let cb = handler
+            handler = nil
+            return cb
+        }
+        callback?(error)
+    }
+}
+
+/// Coordinates `perThumbnailCompletionHandler` and final `completionHandler` without deadlocks:
+/// - No `perThumbnailCompletionHandler` starts after `finish(_:)` is triggered.
+/// - `completionHandler` waits for any already-executing `perThumbnailCompletionHandler` to return,
+///   preserving Apple's `NSFileProviderThumbnailing` callback ordering contract.
+private final class ThumbnailBatchResponder: @unchecked Sendable {
+    private let lock = NSLock()
+    private let perThumbnail: (NSFileProviderItemIdentifier, Data?, Error?) -> Void
+    private var completion: ((Error?) -> Void)?
+    private var isFinished = false
+    private var inFlightDeliveries = 0
+    private var deferredFinish: ((Error?) -> Void, Error?)?
+
+    init(
+        perThumbnail: @escaping (NSFileProviderItemIdentifier, Data?, Error?) -> Void,
+        completion: @escaping (Error?) -> Void
+    ) {
+        self.perThumbnail = perThumbnail
+        self.completion = completion
+    }
+
+    func deliver(_ identifier: NSFileProviderItemIdentifier, data: Data?, error: Error?) {
+        let allowed: Bool = lock.withLock {
+            guard !isFinished else { return false }
+            inFlightDeliveries += 1
+            return true
+        }
+        guard allowed else { return }
+
+        perThumbnail(identifier, data, error)
+
+        let pending: (((Error?) -> Void), Error?)? = lock.withLock {
+            inFlightDeliveries -= 1
+            guard inFlightDeliveries == 0, let deferred = deferredFinish else { return nil }
+            deferredFinish = nil
+            return deferred
+        }
+        pending?.0(pending?.1)
+    }
+
+    func finish(_ error: Error?) {
+        let immediate: (((Error?) -> Void), Error?)? = lock.withLock {
+            guard !isFinished else { return nil }
+            isFinished = true
+            guard let cb = completion else { return nil }
+            completion = nil
+            if inFlightDeliveries == 0 {
+                return (cb, error)
+            }
+            deferredFinish = (cb, error)
+            return nil
+        }
+        immediate?.0(immediate?.1)
     }
 }

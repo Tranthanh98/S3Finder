@@ -9,6 +9,8 @@ final class DomainContext: @unchecked Sendable {
     let store: MetadataStore
     let client: S3Client
     let reconciler: FolderReconciler
+    let activity: ActivityRecorder
+    let thumbnails: ThumbnailGenerator
 
     static let rootID = S3FinderConstants.rootContainerIdentifier
 
@@ -26,6 +28,10 @@ final class DomainContext: @unchecked Sendable {
         self.store = try MetadataStore(url: paths.databaseURL(forDomainID: domain.identifier.rawValue))
         self.client = S3Client(profile: profile, credentials: credentials)
         self.reconciler = FolderReconciler(store: store, client: client)
+        let activityStore = try? ActivityStore(url: paths.activityDatabaseURL)
+        self.activity = ActivityRecorder(store: activityStore, profile: profile)
+        let thumbCache = ThumbnailCache(directoryURL: paths.thumbnailCacheDirectoryURL(forDomainID: domain.identifier.rawValue))
+        self.thumbnails = ThumbnailGenerator(client: client, profile: profile, cache: thumbCache)
     }
 
     // MARK: - Identifier mapping
@@ -61,7 +67,24 @@ final class DomainContext: @unchecked Sendable {
         let folders = (try? store.syncedFolders()) ?? []
         let ids = folders.isEmpty ? [Self.rootID] : folders.map(\.itemID)
         for id in ids.prefix(50) {
-            _ = try? await reconciler.reconcile(folderID: id, force: false)
+            // Earlier iterations (e.g. root) may have tombstoned a remotely deleted subfolder.
+            if let current = try? store.item(id: id), current.isDeleted {
+                continue
+            }
+            do {
+                _ = try await reconciler.reconcile(folderID: id, force: false)
+            } catch S3Error.notFound {
+                continue
+            } catch {
+                let folderName = (try? store.item(id: id))?.name ?? domain.displayName
+                let key = (try? store.item(id: id))?.s3Key ?? ""
+                activity.recordFailure(
+                    kind: .refresh,
+                    itemName: folderName.isEmpty ? domain.displayName : folderName,
+                    s3Key: fullKey(key),
+                    error: error
+                )
+            }
         }
     }
 
@@ -73,7 +96,16 @@ final class DomainContext: @unchecked Sendable {
         }
         guard let manager = NSFileProviderManager(for: domain) else { throw NSFileProviderError(.providerNotFound) }
         let destination = try manager.temporaryDirectoryURL().appendingPathComponent(UUID().uuidString)
-        let meta = try await client.downloadObject(key: fullKey(record.s3Key), to: destination, progress: progress)
+        let key = fullKey(record.s3Key)
+        let meta = try await activity.track(
+            kind: .download,
+            itemName: record.name,
+            s3Key: key,
+            totalBytes: record.size,
+            progress: progress
+        ) {
+            try await client.downloadObject(key: key, to: destination, progress: progress)
+        }
         var updated = record
         if meta.etag != record.etag || meta.size != record.size {
             updated = try store.updateContent(id: id, size: meta.size, etag: meta.etag, mtime: meta.lastModified ?? record.mtime)
@@ -106,7 +138,19 @@ final class DomainContext: @unchecked Sendable {
         }
 
         if existing != nil && !mayOverwrite { throw NSFileProviderError(.filenameCollision) }
-        let meta = try await upload(contents: contents, key: fullKey(key), contentType: contentType, progress: progress)
+        let full = fullKey(key)
+        let fileSize = contents.flatMap {
+            (try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? NSNumber)?.int64Value
+        } ?? 0
+        let meta = try await activity.track(
+            kind: .upload,
+            itemName: name,
+            s3Key: full,
+            totalBytes: fileSize,
+            progress: progress
+        ) {
+            try await upload(contents: contents, key: full, contentType: contentType, progress: progress)
+        }
         if let existing {
             return try store.updateContent(id: existing.itemID, size: meta.size, etag: meta.etag, mtime: meta.lastModified)
         }
@@ -152,14 +196,32 @@ final class DomainContext: @unchecked Sendable {
             if let clash = try store.activeItem(forKey: newKey), clash.itemID != id {
                 throw NSFileProviderError(.filenameCollision)
             }
-            try await moveRemote(current, toKey: newKey, progress: progress)
+            try await activity.track(
+                kind: .move,
+                itemName: targetName,
+                s3Key: fullKey(newKey),
+                totalBytes: current.size,
+                progress: progress
+            ) {
+                try await moveRemote(current, toKey: newKey, progress: progress)
+            }
             current = try store.moveItem(id: id, newParentID: targetParentID, newName: targetName)
         }
 
         if let contents, !current.isFolder {
-            let meta = try await client.uploadObject(
-                key: fullKey(current.s3Key), from: contents, contentType: contentType, progress: progress
-            )
+            let full = fullKey(current.s3Key)
+            let fileSize = (try? FileManager.default.attributesOfItem(atPath: contents.path)[.size] as? NSNumber)?.int64Value ?? 0
+            let meta = try await activity.track(
+                kind: .upload,
+                itemName: current.name,
+                s3Key: full,
+                totalBytes: fileSize,
+                progress: progress
+            ) {
+                try await client.uploadObject(
+                    key: full, from: contents, contentType: contentType, progress: progress
+                )
+            }
             current = try store.updateContent(id: id, size: meta.size, etag: meta.etag, mtime: meta.lastModified)
         }
         return current
@@ -204,16 +266,18 @@ final class DomainContext: @unchecked Sendable {
         try ensureWritable()
         guard let record = try store.item(id: id), !record.isDeleted, !record.isRoot else { return }
 
-        if record.isFolder {
-            let full = fullKey(record.s3Key)
-            let entries = try await client.listAllKeys(under: full)
-            let hasRealChildren = entries.contains { entry in
-                entry.key != full && !ExclusionFilter.isExcluded(key: entry.key)
+        let full = fullKey(record.s3Key)
+        try await activity.track(kind: .delete, itemName: record.name, s3Key: full) {
+            if record.isFolder {
+                let entries = try await client.listAllKeys(under: full)
+                let hasRealChildren = entries.contains { entry in
+                    entry.key != full && !ExclusionFilter.isExcluded(key: entry.key)
+                }
+                if hasRealChildren && !recursive { throw NSFileProviderError(.directoryNotEmpty) }
+                try await deleteKeys(entries.map(\.key))
+            } else {
+                try await client.deleteObject(key: full)
             }
-            if hasRealChildren && !recursive { throw NSFileProviderError(.directoryNotEmpty) }
-            try await deleteKeys(entries.map(\.key))
-        } else {
-            try await client.deleteObject(key: fullKey(record.s3Key))
         }
         try store.deleteItem(id: id)
 
@@ -223,6 +287,57 @@ final class DomainContext: @unchecked Sendable {
            try store.children(of: parent.itemID).isEmpty {
             try? await client.createFolderMarker(key: fullKey(parent.s3Key))
         }
+    }
+
+    // MARK: - URL Sharing & Thumbnails
+
+    func generateShareURLs(actionIdentifier: String, itemIDs: [String]) throws -> (urls: [URL], label: String, itemName: String, s3Key: String) {
+        var urls: [URL] = []
+        var firstName = ""
+        var firstKey = ""
+
+        let label: String
+        let builder: (String) throws -> URL?
+
+        switch actionIdentifier {
+        case S3FinderConstants.CustomActionID.copyPresigned1h:
+            label = "Copied Presigned URL (1h)"
+            builder = { try self.client.presignedGetURL(key: $0, expiry: .oneHour) }
+        case S3FinderConstants.CustomActionID.copyPresigned24h:
+            label = "Copied Presigned URL (24h)"
+            builder = { try self.client.presignedGetURL(key: $0, expiry: .oneDay) }
+        case S3FinderConstants.CustomActionID.copyPresigned7d:
+            label = "Copied Presigned URL (7d)"
+            builder = { try self.client.presignedGetURL(key: $0, expiry: .sevenDays) }
+        case S3FinderConstants.CustomActionID.copyPublicURL:
+            label = "Copied Public URL"
+            builder = { self.profile.publicURL(forFullS3Key: $0) }
+        default:
+            throw CocoaError(.featureUnsupported)
+        }
+
+        for id in itemIDs {
+            guard let record = try store.item(id: id), !record.isDeleted, !record.isFolder else { continue }
+            let key = fullKey(record.s3Key)
+            if firstName.isEmpty {
+                firstName = record.name
+                firstKey = key
+            }
+            if let url = try builder(key) {
+                urls.append(url)
+            }
+        }
+
+        guard !urls.isEmpty else {
+            throw S3Error.invalidConfiguration("No shareable URL available for the selected item(s).")
+        }
+        let summaryName = urls.count == 1 ? firstName : "\(firstName) +\(urls.count - 1)"
+        return (urls, label, summaryName, firstKey)
+    }
+
+    func fetchThumbnail(id: String, requestedSize: CGSize) async throws -> Data? {
+        guard let record = try store.item(id: id), !record.isDeleted else { return nil }
+        return try await thumbnails.thumbnailData(for: record, requestedSize: requestedSize)
     }
 
     private func deleteKeys(_ keys: [String]) async throws {

@@ -28,17 +28,17 @@ Mục tiêu: cảm giác duyệt Finder mượt như ổ local, upload/download 
 - [x] **Retry & Exponential Backoff**: Tự động thử lại cho các lỗi tạm thời (timeout, 408, 429/SlowDown, 5xx, rớt mạng ngắn) với jitter cho toàn bộ thao tác S3.
 - [x] **Cấu hình cache & polling**: Cho phép tùy chỉnh chu kỳ refresh nền (`Manual only` / 30s / 1m / 5m / 15m) theo từng bucket để tiết kiệm Class C API calls trên B2/AWS.
 
-### Phase 5 — UX & Finder Integration
+### Phase 5 — UX & Finder Integration (Đã hoàn thành)
 Mục tiêu: trải nghiệm hằng ngày tiện lợi như Mountain Duck.
 
-- [ ] **Menu Bar App (`MenuBarExtra`)**: Chạy gọn trên thanh menu, hiển thị danh sách bucket đang mount, mount/unmount nhanh, Force Refresh, mở nhanh trong Finder.
-- [ ] **Launch at Login**: Tích hợp `SMAppService` để tự khởi động cùng macOS.
-- [ ] **Copy Presigned URL / Public URL**:
-  - Thêm hàm tạo SigV4 Presigned URL (chọn thời hạn 1h / 24h / 7 ngày) vào `S3FinderCore`.
-  - Hỗ trợ cấu hình Custom Public Domain (rất hữu ích cho Cloudflare R2 / CDN).
-  - Tích hợp action chuột phải trong Finder (qua `NSFileProviderService` / Finder Context Action) để copy link nhanh.
-- [ ] **Thumbnails (`NSFileProviderThumbnailing`)**: Tạo và cache thumbnail gọn nhẹ cho ảnh/PDF mà không bắt buộc materialize toàn bộ file nặng.
-- [ ] **Activity & Transfer Status**: Xem các file đang upload/download, tốc độ, và log lỗi gần nhất (hữu ích khi debug quyền/bucket).
+- [x] **Menu Bar App (`MenuBarExtra`)**: Chạy gọn trên thanh menu (popover `.window`, tự ẩn Dock khi đóng cửa sổ chính), hiển thị danh sách bucket đang mount, mount/unmount nhanh, Force Refresh, mở nhanh trong Finder.
+- [x] **Launch at Login**: Tích hợp `SMAppService` trong Settings & Menu Bar (hỗ trợ phát hiện `requiresApproval` + mở nhanh Login Items).
+- [x] **Copy Presigned URL / Public URL**:
+  - Thêm hàm tạo SigV4 Presigned URL (1h / 24h / 7 ngày) vào `S3FinderCore` + unit test đối chiếu vector AWS SigV4.
+  - Hỗ trợ cấu hình Custom Public Domain trên từng bucket (hữu ích cho Cloudflare R2 / CDN).
+  - Tích hợp action chuột phải trực tiếp trong Finder (`NSFileProviderCustomAction` + `NSExtensionFileProviderActions`) để copy nhanh Presigned URL (1h / 24h / 7d) và Public URL.
+- [x] **Thumbnails (`NSFileProviderThumbnailing`)**: Tạo và cache thumbnail JPEG (ImageIO cho ảnh + CGPDFDocument cho PDF, giới hạn nguồn ≤ 25 MiB, disk cache LRU 100 MiB trong App Group, có toggle tắt/bật theo từng bucket) mà không materialize file vào Finder.
+- [x] **Activity & Transfer Status**: SQLite WAL dùng chung trong App Group + Darwin notification theo dõi real-time các file đang upload/download, tốc độ, lịch sử copy link và log lỗi (kèm gợi ý troubleshooting) ngay trên Menu Bar và tab Activity.
 
 ### Phase 6 — Reliability & S3 Advanced
 Mục tiêu: an toàn dữ liệu khi dùng nhiều máy và khai thác tốt hơn các tính năng đặc thù của S3.

@@ -121,6 +121,31 @@ public final class S3Client: S3ClientProtocol, Sendable {
         }
     }
 
+    // MARK: - Presigned URLs
+
+    public func presignedGetURL(
+        key: String,
+        expiresIn: TimeInterval,
+        date: Date = Date()
+    ) throws -> URL {
+        let (url, canonicalPath) = try buildRequestURL(key: key)
+        return try signer.presignedURL(
+            method: "GET",
+            url: url,
+            canonicalPath: canonicalPath,
+            expiresIn: expiresIn,
+            date: date
+        )
+    }
+
+    public func presignedGetURL(
+        key: String,
+        expiry: S3PresignExpiry,
+        date: Date = Date()
+    ) throws -> URL {
+        try presignedGetURL(key: key, expiresIn: expiry.timeInterval, date: date)
+    }
+
     public func downloadObject(
         key: String,
         to destinationURL: URL,

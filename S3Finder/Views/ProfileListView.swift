@@ -3,54 +3,111 @@ import SwiftUI
 
 struct ProfileListView: View {
     @Environment(AppModel.self) private var model
-    @State private var selection: UUID?
-    @State private var creatingNew = false
+    @Environment(ActivityMonitor.self) private var activity
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
+        @Bindable var bindableModel = model
+
         NavigationSplitView {
-            List(selection: $selection) {
-                ForEach(model.profiles) { profile in
-                    ProfileRow(profile: profile)
-                        .tag(profile.id)
-                        .contextMenu {
-                            Button("Delete", role: .destructive) {
-                                Task { await model.delete(profile) }
-                            }
+            List(selection: $bindableModel.selectedDestination) {
+                Section("Monitor") {
+                    HStack {
+                        Label("Activity", systemImage: "arrow.up.arrow.down.circle")
+                        Spacer()
+                        if activity.hasActiveTransfers {
+                            Text("\(activity.activeTransfers.count)")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.blue, in: Capsule())
+                                .foregroundStyle(.white)
+                        } else if activity.unseenErrorCount > 0 {
+                            Text("\(activity.unseenErrorCount)")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.red, in: Capsule())
+                                .foregroundStyle(.white)
                         }
+                    }
+                    .tag(SidebarDestination.activity)
+                }
+
+                Section("Buckets") {
+                    if model.profiles.isEmpty {
+                        Text("No buckets yet")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(model.profiles) { profile in
+                            ProfileRow(profile: profile)
+                                .tag(SidebarDestination.bucket(profile.id))
+                                .contextMenu {
+                                    Button(model.isMounted(profile) ? "Unmount" : "Mount") {
+                                        Task { await model.setMounted(profile, !model.isMounted(profile)) }
+                                    }
+                                    Button("Open in Finder") {
+                                        Task { await model.openInFinder(profile) }
+                                    }
+                                    .disabled(!model.isMounted(profile))
+                                    Divider()
+                                    Button("Delete", role: .destructive) {
+                                        Task { await model.delete(profile) }
+                                    }
+                                }
+                        }
+                    }
                 }
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
             .toolbar {
-                ToolbarItem {
-                    Button {
-                        selection = nil
-                        creatingNew = true
-                    } label: {
-                        Label("Add Bucket", systemImage: "plus")
+                ToolbarItemGroup {
+                    Button("Add Bucket", systemImage: "plus") {
+                        model.selectedDestination = .newBucket
+                    }
+                    Button("Settings", systemImage: "gearshape") {
+                        openSettings()
                     }
                 }
             }
-            .overlay {
-                if model.profiles.isEmpty {
-                    ContentUnavailableView(
-                        "No buckets",
-                        systemImage: "externaldrive.badge.plus",
-                        description: Text("Add a Backblaze B2, Cloudflare R2, AWS S3 or MinIO bucket.")
-                    )
-                }
-            }
         } detail: {
-            if let id = selection, let profile = model.profiles.first(where: { $0.id == id }) {
-                ProfileEditorView(profile: profile, isNew: false)
-                    .id(profile.id)
-            } else if creatingNew {
+            switch model.selectedDestination {
+            case .activity:
+                ActivityView()
+            case .bucket(let id):
+                if let profile = model.profiles.first(where: { $0.id == id }) {
+                    ProfileEditorView(profile: profile, isNew: false)
+                        .id(profile.id)
+                } else {
+                    ContentUnavailableView("Select a bucket", systemImage: "externaldrive")
+                }
+            case .newBucket:
                 ProfileEditorView(profile: nil, isNew: true) { saved in
-                    creatingNew = false
-                    selection = saved.id
+                    model.selectedDestination = .bucket(saved.id)
                 }
                 .id("new")
-            } else {
-                ContentUnavailableView("Select a bucket", systemImage: "externaldrive")
+            case nil:
+                if model.profiles.isEmpty {
+                    ContentUnavailableView {
+                        Label("No buckets", systemImage: "externaldrive.badge.plus")
+                    } description: {
+                        Text("Add a Backblaze B2, Cloudflare R2, AWS S3 or MinIO bucket.")
+                    } actions: {
+                        Button("Add Bucket") {
+                            model.selectedDestination = .newBucket
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    ContentUnavailableView("Select a bucket", systemImage: "externaldrive")
+                }
+            }
+        }
+        .onAppear {
+            if let delegate = NSApp.delegate as? AppDelegate {
+                delegate.openMainWindowHandler = { openWindow(id: "main") }
             }
         }
         .alert(

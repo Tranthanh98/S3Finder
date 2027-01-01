@@ -18,6 +18,8 @@ struct ProfileEditorView: View {
     @State private var addressing: S3AddressingStyle = .pathStyle
     @State private var isReadOnly = false
     @State private var pollIntervalSeconds = S3FinderConstants.defaultPollIntervalSeconds
+    @State private var publicBaseURL = ""
+    @State private var generateThumbnails = true
     @State private var accessKey = ""
     @State private var secretKey = ""
     @State private var sessionToken = ""
@@ -74,6 +76,23 @@ struct ProfileEditorView: View {
                         Text("Every 15 minutes").tag(900)
                     }
                     Text("How often opened folders check S3 for remote changes. Choose Manual only to minimize API calls.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    TextField("Public domain URL", text: $publicBaseURL, prompt: Text("https://cdn.example.com"))
+                    if let preview = publicURLPreview {
+                        Text("Enables “Copy Public URL” in Finder → \(preview)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    } else {
+                        Text("Optional custom domain (e.g. Cloudflare R2 Custom Domain or CDN) for “Copy Public URL” in Finder.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Toggle("Generate Finder thumbnails", isOn: $generateThumbnails)
+                    Text("Fetches images and PDFs up to 25 MB on demand for Finder previews without downloading them locally.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -171,11 +190,26 @@ struct ProfileEditorView: View {
         return manual.isEmpty ? detectedRegion : manual
     }
 
+    private var normalizedPublicBaseURL: URL? {
+        let trimmed = publicBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return S3Profile.normalizePublicBaseURL(trimmed)
+    }
+
+    private var publicURLPreview: String? {
+        guard let base = normalizedPublicBaseURL else { return nil }
+        let prefix = S3Profile.normalizePrefix(rootPrefix)
+        let baseStr = base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return "\(baseStr)/\(prefix)example.png"
+    }
+
     private var isValid: Bool {
-        !displayName.trimmingCharacters(in: .whitespaces).isEmpty
+        let publicOK = publicBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || normalizedPublicBaseURL != nil
+        return !displayName.trimmingCharacters(in: .whitespaces).isEmpty
             && S3Profile.normalizeEndpoint(endpoint) != nil
             && !bucket.trimmingCharacters(in: .whitespaces).isEmpty
             && !accessKey.isEmpty && !secretKey.isEmpty
+            && publicOK
     }
 
     private func load() {
@@ -193,6 +227,8 @@ struct ProfileEditorView: View {
             addressing = existing.addressingStyle
             isReadOnly = existing.isReadOnly
             pollIntervalSeconds = existing.pollIntervalSeconds
+            publicBaseURL = existing.publicBaseURL?.absoluteString ?? ""
+            generateThumbnails = existing.generateThumbnails
             if let creds = model.credentials(for: existing) {
                 accessKey = creds.accessKeyId
                 secretKey = creds.secretAccessKey
@@ -218,6 +254,8 @@ struct ProfileEditorView: View {
             isReadOnly: isReadOnly,
             isEnabled: true,
             pollIntervalSeconds: pollIntervalSeconds,
+            publicBaseURL: normalizedPublicBaseURL,
+            generateThumbnails: generateThumbnails,
             createdAt: existing?.createdAt ?? Date()
         )
     }

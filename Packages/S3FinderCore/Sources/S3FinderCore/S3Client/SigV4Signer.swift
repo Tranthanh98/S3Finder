@@ -124,6 +124,93 @@ public struct SigV4Signer: Sendable {
         return request
     }
 
+    /// Generates an AWS Signature Version 4 presigned URL (Query String Authentication).
+    /// - Parameters:
+    ///   - method: HTTP method (defaults to `"GET"`).
+    ///   - url: Base target URL without SigV4 query parameters.
+    ///   - canonicalPath: Pre-encoded canonical URI path (e.g. `"/my-bucket/photo%201.jpg"`).
+    ///   - queryItems: Additional unencoded query items (e.g. `response-content-disposition`).
+    ///   - expiresIn: Validity duration in seconds (`1 ... 604_800`, max 7 days per SigV4).
+    ///   - date: Signing timestamp (injectable for deterministic unit testing).
+    public func presignedURL(
+        method: String = "GET",
+        url: URL,
+        canonicalPath: String,
+        queryItems: [(String, String)] = [],
+        expiresIn: TimeInterval,
+        date: Date = Date()
+    ) throws -> URL {
+        guard let scheme = url.scheme, !scheme.isEmpty,
+              let host = url.host, !host.isEmpty else {
+            throw S3Error.invalidConfiguration("URL missing scheme or host: \(url.absoluteString)")
+        }
+
+        let expiresSeconds = Int(expiresIn.rounded(.towardZero))
+        guard expiresSeconds >= 1 && expiresSeconds <= S3FinderConstants.maxPresignedURLExpirySeconds else {
+            throw S3Error.invalidConfiguration(
+                "Presigned URL expiry must be between 1 and \(S3FinderConstants.maxPresignedURLExpirySeconds) seconds."
+            )
+        }
+
+        let hostHeader = Self.formatHostHeader(url: url)
+        let (amzDate, dateStamp) = Self.formatDates(date)
+        let credentialScope = "\(dateStamp)/\(region)/\(service)/aws4_request"
+
+        var allQuery = queryItems
+        allQuery.append(("X-Amz-Algorithm", "AWS4-HMAC-SHA256"))
+        allQuery.append(("X-Amz-Credential", "\(credentials.accessKeyId)/\(credentialScope)"))
+        allQuery.append(("X-Amz-Date", amzDate))
+        allQuery.append(("X-Amz-Expires", String(expiresSeconds)))
+        allQuery.append(("X-Amz-SignedHeaders", "host"))
+        if let token = credentials.sessionToken, !token.isEmpty {
+            allQuery.append(("X-Amz-Security-Token", token))
+        }
+
+        let normalizedPath = canonicalPath.isEmpty ? "/" : (canonicalPath.hasPrefix("/") ? canonicalPath : "/" + canonicalPath)
+        let canonicalQuery = Self.canonicalQueryString(from: allQuery)
+        let canonicalHeaders = "host:\(hostHeader)\n"
+        let signedHeaders = "host"
+
+        let canonicalRequest = [
+            method.uppercased(),
+            normalizedPath,
+            canonicalQuery,
+            canonicalHeaders,
+            signedHeaders,
+            Self.unsignedPayload
+        ].joined(separator: "\n")
+
+        let canonicalRequestHash = Self.sha256Hex(Data(canonicalRequest.utf8))
+        let stringToSign = [
+            "AWS4-HMAC-SHA256",
+            amzDate,
+            credentialScope,
+            canonicalRequestHash
+        ].joined(separator: "\n")
+
+        let signingKey = Self.deriveSigningKey(
+            secretKey: credentials.secretAccessKey,
+            dateStamp: dateStamp,
+            region: region,
+            service: service
+        )
+        let signature = Self.hmacSHA256Hex(key: signingKey, data: Data(stringToSign.utf8))
+
+        let portSuffix = url.port.map { port -> String in
+            let lowerScheme = scheme.lowercased()
+            if (lowerScheme == "https" && port == 443) || (lowerScheme == "http" && port == 80) {
+                return ""
+            }
+            return ":\(port)"
+        } ?? ""
+
+        let finalURLString = "\(scheme)://\(host)\(portSuffix)\(normalizedPath)?\(canonicalQuery)&X-Amz-Signature=\(signature)"
+        guard let presigned = URL(string: finalURLString) else {
+            throw S3Error.invalidConfiguration("Failed to construct presigned URL")
+        }
+        return presigned
+    }
+
     // MARK: - Canonicalization Helpers
 
     public static func uriEncode(_ input: String, encodeSlash: Bool) -> String {
